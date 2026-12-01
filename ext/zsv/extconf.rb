@@ -54,6 +54,11 @@ end
 
 def build_env
   env = { 'CC' => RbConfig::CONFIG['CC'], 'AR' => RbConfig::CONFIG['AR'] }
+  # Upstream's ranlib detection splits CC on spaces, so a compiler with flags
+  # can be mistaken for ranlib. Use the target Ruby's toolchain instead.
+  ranlib = ENV['RANLIB']
+  ranlib = RbConfig::CONFIG['RANLIB'] if ranlib.nil? || ranlib.empty?
+  env['RANLIB'] = ranlib unless ranlib.nil? || ranlib.empty?
   env['CROSS_COMPILING'] = 'yes' if cross_compiling?
   env.compact
 end
