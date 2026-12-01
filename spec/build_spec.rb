@@ -24,7 +24,9 @@ RSpec.describe 'vendored build', :slow do
         RbConfig::CONFIG['RANLIB'] = #{override ? "'incorrect-ranlib'" : ranlib.inspect}
         load ARGV.fetch(0)
       RUBY
-      env = { 'RANLIB' => override ? ranlib : nil }
+      # The sanitizer preload is for the running test suite, not build tools
+      # such as GNU make, which can trigger sanitizer errors in their own code.
+      env = { 'RANLIB' => override ? ranlib : nil, 'LD_PRELOAD' => nil }
       extconf = File.expand_path('../ext/zsv/extconf.rb', __dir__)
       output, status = Open3.capture2e(env, RbConfig.ruby, '-e', script, extconf, chdir: dir)
       expect(status.success?).to be(true), output
