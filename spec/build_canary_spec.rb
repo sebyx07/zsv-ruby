@@ -74,7 +74,7 @@ RSpec.describe 'canary build helpers' do
         FileUtils.mkdir_p("#{dir}/archive/zsv-tag/include")
         expect(system({ 'LD_PRELOAD' => nil }, 'tar', '-czf', "#{dir}/archive.tar.gz", '-C', "#{dir}/archive",
                       'zsv-tag')).to be(true)
-        File.write("#{dir}/bin/gh", "#!/bin/sh\necho v1.2.3\n")
+        File.write("#{dir}/bin/gh", "#!/bin/sh\necho v2.3.4\n")
         File.write("#{dir}/bin/curl", "#!/bin/sh\necho \"$*\" > \"$URL_LOG\"\ncat \"$ARCHIVE\"\n")
         FileUtils.chmod(0o755, ["#{dir}/bin/gh", "#{dir}/bin/curl"])
         File.write("#{dir}/bash_env", "mapfile() { return 127; }\n")
@@ -83,7 +83,7 @@ RSpec.describe 'canary build helpers' do
         command = ['bash', "#{dir}/.github/scripts/vendor-zsv-ref.sh", 'latest-release']
         _, error, status = Open3.capture3(env, *command)
         expect(status).to be_success, error
-        expect(File.read("#{dir}/url")).to include('/tags/v1.2.3.tar.gz')
+        expect(File.read("#{dir}/url")).to include('/tags/v2.3.4.tar.gz')
         expect(File.read("#{dir}/ext/zsv/vendor/zsv/marker")).to eq('pin')
         FileUtils.rm_rf("#{dir}/archive/zsv-tag/include")
         expect(system({ 'LD_PRELOAD' => nil }, 'tar', '-czf', "#{dir}/archive.tar.gz", '-C', "#{dir}/archive",
