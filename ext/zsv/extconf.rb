@@ -53,7 +53,9 @@ def configure_args
 end
 
 def build_env
-  env = { 'CC' => RbConfig::CONFIG['CC'], 'AR' => RbConfig::CONFIG['AR'] }
+  ranlib = RbConfig::CONFIG['RANLIB'].to_s
+  ranlib = 'ranlib' if ranlib.empty?
+  env = { 'CC' => RbConfig::CONFIG['CC'], 'AR' => RbConfig::CONFIG['AR'], 'RANLIB' => ranlib }
   env['CROSS_COMPILING'] = 'yes' if cross_compiling?
   env.compact
 end
