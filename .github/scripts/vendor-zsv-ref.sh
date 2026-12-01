@@ -24,7 +24,11 @@ esac
 
 upstream() { ruby -r ./ext/zsv/upstream -e "print $1"; }
 vendor_dir=$(upstream 'ZSVUpstream::VENDOR_DIR')
-mapfile -t keep < <(upstream 'ZSVUpstream::VENDORED_PATHS.join("\n")')
+paths=$(upstream 'ZSVUpstream::VENDORED_PATHS.join("\n")')
+keep=()
+while IFS= read -r path; do
+  keep+=("$path")
+done <<< "$paths"
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
