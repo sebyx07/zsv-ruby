@@ -12,6 +12,10 @@ under **Changed — breaking**, with what to do before upgrading.
 
 ## [Unreleased]
 
+### Fixed
+- Raise a system error when reading a file fails instead of returning incomplete rows.
+- Reject reentrant parser operations during rewind and close safely if rewind raises.
+
 ## [1.4.4] - 2026-11-23
 
 ### Added

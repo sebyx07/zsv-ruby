@@ -31,9 +31,10 @@ typedef struct {
     bool header_row_processed;      /* Whether header row was processed */
     bool closed;                    /* Whether parser is closed */
     bool eof_reached;               /* Whether EOF (and zsv_finish) was reached */
-    bool parsing;                   /* True while inside zsv (reentrancy guard) */
+    bool parsing;                   /* True while parsing or rewinding (reentrancy guard) */
     bool column_overflow;           /* zsv reported a row wider than max_columns */
     bool row_truncated;             /* zsv reported a row that did not fit in its buffer */
+    int file_error;                 /* errno captured immediately after a failed fread */
     int exception_state;            /* rb_protect state of an exception raised in a callback */
 } zsv_ruby_parser_t;
 
