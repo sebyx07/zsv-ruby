@@ -244,7 +244,7 @@ RSpec.describe 'ZSV compatibility with CSV' do
       end
     end
 
-    it 'matches CSV across every first-read boundary in a quoted record' do
+    it 'matches CSV across second-read boundaries after a fixed three-byte prefix' do
       data = %(name;note\r\nAlice;"a;""b\r\nc"\r\nBob;last)
       expected = csv_rows(data, headers: true, col_sep: ';')
 
@@ -265,7 +265,7 @@ RSpec.describe 'ZSV compatibility with CSV' do
         end
 
         expect(ZSV.new(io, headers: true, col_sep: ';').read).to eq(expected), "boundary #{boundary}"
-        expect(lengths[1]).to eq(boundary)
+        expect(lengths.first(2)).to eq([3, boundary])
       end
     end
 

@@ -14,6 +14,8 @@ under **Changed — breaking**, with what to do before upgrading.
 
 ### Fixed
 - Raise a system error when reading a file fails instead of returning incomplete rows.
+  If a row callback also raises during the failed read, its exception takes precedence
+  over the file read error and may not be a `SystemCallError`.
 - Reject reentrant parser operations during rewind and close safely if rewind raises.
 
 ## [1.4.4] - 2026-11-23
