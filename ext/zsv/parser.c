@@ -15,6 +15,7 @@
  * returned incomplete. zsv's overflow_row_handler is not used: zsv 1.4.4 calls
  * it with its own scanner as the context instead of ours. */
 #include "parser.h"
+#include <errno.h>
 #include <string.h>
 
 static ID id_read;
@@ -179,6 +180,17 @@ static int zsv_errprintf(void *ctx, const char *format, ...)
     return 0;
 }
 
+static size_t zsv_file_read(void *buffer, size_t size, size_t count, void *ctx)
+{
+    zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
+    errno = 0;
+    size_t result = fread(buffer, size, count, parser->file);
+    if (ferror(parser->file) && !parser->file_error) {
+        parser->file_error = errno ? errno : EIO;
+    }
+    return result;
+}
+
 static size_t zsv_string_read(void *buffer, size_t size, size_t count, void *ctx)
 {
     zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
@@ -261,7 +273,8 @@ static void zsv_parser_create_zsv(zsv_ruby_parser_t *parser)
 
     switch (parser->source_kind) {
         case ZSV_SOURCE_FILE:
-            zopts.stream = parser->file; /* default reader is fread() */
+            zopts.read = zsv_file_read;
+            zopts.stream = parser;
             break;
         case ZSV_SOURCE_STRING:
             zopts.read = zsv_string_read;
@@ -289,6 +302,7 @@ static void zsv_parser_reset_state(zsv_ruby_parser_t *parser)
     parser->eof_reached = false;
     parser->column_overflow = false;
     parser->row_truncated = false;
+    parser->file_error = 0;
     parser->exception_state = 0;
     parser->row_buffer = rb_ary_new();
 
@@ -406,6 +420,12 @@ static enum zsv_status zsv_parser_parse_chunk(zsv_ruby_parser_t *parser)
 {
     parser->parsing = true;
     enum zsv_status status = zsv_parse_more(parser->zsv);
+    if (parser->file_error && !parser->exception_state) {
+        int error = parser->file_error;
+        parser->parsing = false;
+        zsv_parser_release(parser);
+        rb_syserr_fail(error, "reading CSV file");
+    }
     if (status == zsv_status_no_more_input && !parser->exception_state) {
         enum zsv_status finish_status = zsv_finish(parser->zsv);
         parser->eof_reached = true;
@@ -457,13 +477,9 @@ VALUE zsv_parser_shift(zsv_ruby_parser_t *parser)
     return Qnil;
 }
 
-void zsv_parser_rewind(zsv_ruby_parser_t *parser)
+static VALUE zsv_parser_rewind_body(VALUE arg)
 {
-    zsv_parser_ensure_not_parsing(parser);
-    if (parser->closed) {
-        rb_raise(rb_eIOError, "closed parser");
-    }
-
+    zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)arg;
     switch (parser->source_kind) {
         case ZSV_SOURCE_FILE:
             if (fseek(parser->file, 0, SEEK_SET) != 0) {
@@ -484,6 +500,24 @@ void zsv_parser_rewind(zsv_ruby_parser_t *parser)
     zsv_delete(parser->zsv);
     parser->zsv = NULL;
     zsv_parser_create_zsv(parser);
+    return Qnil;
+}
+
+void zsv_parser_rewind(zsv_ruby_parser_t *parser)
+{
+    zsv_parser_ensure_not_parsing(parser);
+    if (parser->closed) {
+        rb_raise(rb_eIOError, "closed parser");
+    }
+
+    parser->parsing = true;
+    int state = 0;
+    rb_protect(zsv_parser_rewind_body, (VALUE)parser, &state);
+    parser->parsing = false;
+    if (state) {
+        zsv_parser_release(parser);
+        rb_jump_tag(state);
+    }
 }
 
 VALUE zsv_parser_headers(zsv_ruby_parser_t *parser)

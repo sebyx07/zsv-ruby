@@ -177,6 +177,12 @@ RSpec.describe 'ZSV input and enumeration' do
       end
     end
 
+    it 'raises rather than treating a directory read error as an empty file' do
+      Dir.mktmpdir do |dir|
+        expect { ZSV.read(dir) }.to raise_error(SystemCallError)
+      end
+    end
+
     it 'rejects a source that is not a path' do
       expect { ZSV.read(42) }.to raise_error(TypeError)
     end
@@ -296,6 +302,69 @@ RSpec.describe 'ZSV input and enumeration' do
       parser.rewind
 
       expect(parser.read).to eq(first)
+    end
+
+    it 'rejects reentrant parser operations during IO rewind and closes on failure', :slow do
+      %i[close shift rewind].each do |operation|
+        io = StringIO.new(data)
+        parser = ZSV.new(io)
+        io.define_singleton_method(:rewind) { parser.public_send(operation) }
+
+        begin
+          GC.stress = true
+          parser.rewind
+        rescue ZSV::Error => e
+          error = e
+        ensure
+          GC.stress = false
+        end
+        expect(error).to be_a(ZSV::Error)
+        expect(error.message).to match(/in use/)
+        expect(parser).to be_closed
+        expect(parser.shift).to be_nil
+        expect { parser.close }.not_to raise_error
+      end
+    end
+
+    it 'guards reentrant operations from header hashing during rewind', :slow do
+      %i[close shift rewind].each do |operation|
+        header = Object.new
+        parser = nil
+        header.define_singleton_method(:hash) do
+          parser&.public_send(operation)
+          1
+        end
+        parser = ZSV.new(StringIO.new(data), headers: [header, 'second'])
+
+        begin
+          GC.stress = true
+          parser.rewind
+        rescue ZSV::Error => e
+          error = e
+        ensure
+          GC.stress = false
+        end
+        expect(error).to be_a(ZSV::Error)
+        expect(error.message).to match(/in use/)
+        expect(parser).to be_closed
+        expect { parser.close }.not_to raise_error
+      end
+    end
+
+    it 'continues rewinding when an IO rescues the reentrancy error' do
+      io = StringIO.new(data)
+      parser = ZSV.new(io)
+      io.define_singleton_method(:rewind) do
+        parser.close
+      rescue ZSV::Error
+        super()
+      end
+
+      expect(parser.read).to eq(rows)
+      parser.rewind
+      expect(parser).not_to be_closed
+      expect(parser.read).to eq(rows)
+      parser.close
     end
 
     it 'exposes the headers once the first row is read' do

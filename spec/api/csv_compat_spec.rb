@@ -107,6 +107,7 @@ RSpec.describe 'ZSV compatibility with CSV' do
     {
       'plain rows' => "name,age\nAlice,30\nBob,25\n",
       'quoted headers' => %("first name","a,b"\nAlice,1\n),
+      'multiline headers and escaped quotes' => %("first\nname",note\nAlice,"a ""quote"""\n),
       'a header row only' => "a,b\n",
       'an empty input' => '',
       'empty values' => %(a,b\n1,\n,""\n),
@@ -210,6 +211,113 @@ RSpec.describe 'ZSV compatibility with CSV' do
   end
 
   describe 'input larger than one read buffer' do
+    it 'matches CSV when UTF-8 crosses a controlled 4096-byte IO read' do
+      data = "id;note\n#{"0;x\n" * 1021}1;\"é\"\n2;end\n"
+      shared = { headers: true, col_sep: ';', encoding: 'UTF-8' }
+      io = StringIO.new(data)
+      sizes = []
+      io.define_singleton_method(:read) do |length = nil|
+        consumed = sizes.sum
+        cap = consumed < 4096 ? 4096 - consumed : 4096
+        result = super(length ? [length, cap].min : cap)
+        sizes << result.bytesize if result
+        result
+      end
+
+      expect(data.byteslice(4095, 2).bytes).to eq([0xc3, 0xa9])
+      expect(ZSV.new(io, **shared, buffer_size: 4096, max_row_size: 1024).read).to eq(csv_rows(data, **shared))
+      expect(sizes.reduce([0]) { |offsets, size| offsets << (offsets.last + size) }).to include(4096)
+    end
+
+    it 'matches CSV with compatible options and limits combined' do
+      ["\n", "\r\n", "\r"].product([true, false], [0, 1]).each do |row_sep, liberal, skip|
+        remaining = ['id;note', %(1;"a;""b"), '2;last'].join(row_sep)
+        data = skip.zero? ? remaining : "metadata;ignored#{row_sep}#{remaining}"
+        shared = { headers: true, col_sep: ';', row_sep: row_sep, quote_char: '"',
+                   liberal_parsing: liberal, encoding: 'UTF-8' }
+        options = shared.merge(skip_lines: skip, buffer_size: 4096, max_row_size: 4096, max_columns: 2)
+        expected = csv_rows(remaining, **shared)
+
+        zsv_rows_by_entry_point(data, **options).each do |entry_point, rows|
+          expect(rows).to eq(expected), "#{entry_point}, row_sep=#{row_sep.inspect}, liberal=#{liberal}, skip=#{skip}"
+        end
+      end
+    end
+
+    it 'matches CSV across second-read boundaries after a fixed three-byte prefix' do
+      data = %(name;note\r\nAlice;"a;""b\r\nc"\r\nBob;last)
+      expected = csv_rows(data, headers: true, col_sep: ';')
+
+      (1...(data.bytesize - 3)).each do |boundary|
+        io = StringIO.new(data)
+        lengths = []
+        io.define_singleton_method(:read) do |length = nil|
+          limit = if lengths.empty?
+                    3
+                  elsif lengths.one?
+                    boundary
+                  else
+                    2
+                  end
+          result = super(length ? [length, limit].min : limit)
+          lengths << result.bytesize if result
+          result
+        end
+
+        expect(ZSV.new(io, headers: true, col_sep: ';').read).to eq(expected), "boundary #{boundary}"
+        expect(lengths.first(2)).to eq([3, boundary])
+      end
+    end
+
+    it 'matches CSV after skipping a multiline record before headers' do
+      remaining = %(name;note\r\nAlice;"x;y")
+      data = %("generated\r\nreport";metadata\r\n#{remaining})
+      expected = csv_rows(remaining, headers: true, col_sep: ';', row_sep: "\r\n")
+
+      zsv_rows_by_entry_point(data, skip_lines: 1, headers: true, col_sep: ';', row_sep: "\r\n").each_value do |rows|
+        expect(rows).to eq(expected)
+      end
+    end
+
+    it 'matches CSV with supplied headers and strict parsing' do
+      expect_parity(%(1;"a;b"\r\n2;last), headers: 'id;"note;detail"', col_sep: ';', row_sep: "\r\n",
+                                          quote_char: '"', liberal_parsing: false)
+    end
+
+    it 'matches CSV with explicit encoding, headers and strict parsing' do
+      data = %(name;note\nCafé;"déjà;vu"\n)
+      options = { headers: true, col_sep: ';', encoding: 'UTF-8', liberal_parsing: false }
+
+      expect_parity(data, **options)
+      expect(ZSV.parse(data, **options).first.values.map(&:encoding))
+        .to eq(csv_rows(data, **options).first.values.map(&:encoding))
+    end
+
+    it 'matches CSV when IO reads split quotes, separators and CRLF' do
+      data = %(h1;h2\r\n1;"a;""b"\r\n2;tail)
+      expected = csv_rows(data, headers: true, col_sep: ';')
+
+      (1..5).each do |chunk_size|
+        io = StringIO.new(data)
+        sizes = []
+        io.define_singleton_method(:read) do |length = nil|
+          result = super(length ? [length, chunk_size].min : nil)
+          sizes << result.bytesize if result
+          result
+        end
+
+        expect(ZSV.new(io, headers: true, col_sep: ';').read).to eq(expected)
+        expect(sizes.max).to be <= chunk_size
+        expect(sizes.length).to be > 1
+      end
+    end
+
+    it 'matches CSV with headers, a custom separator and strict parsing' do
+      data = %(name;note\r\nAlice;"quoted; ""text"""\r\nBob;last)
+
+      expect_parity(data, headers: true, col_sep: ';', row_sep: "\r\n", liberal_parsing: false)
+    end
+
     it 'parses a file with many rows like CSV' do
       data = Array.new(60_000) { |i| "#{i},name #{i},\"quoted, #{i}\"" }.join("\n")
 
