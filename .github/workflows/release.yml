@@ -120,7 +120,7 @@ jobs:
           persist-credentials: false
       # No Bundler and no dependency cache in the job that holds the OIDC token:
       # it only pushes the gems this run built and tested (native-gems.yml).
-      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: .ruby-version
           bundler: none
@@ -175,7 +175,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0 # history and tags, to find the commit that set VERSION
-      - uses: ruby/setup-ruby@145243922b4465b78e04dd66294782c7de45901f # v1.345.0
+      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
         with:
           ruby-version: .ruby-version
           bundler: none
