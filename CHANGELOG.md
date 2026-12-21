@@ -12,11 +12,14 @@ under **Changed — breaking**, with what to do before upgrading.
 
 ## [Unreleased]
 
+## [1.4.4.1] - 2026-12-21
+
 ### Fixed
 - Raise a system error when reading a file fails instead of returning incomplete rows.
   If a row callback also raises during the failed read, its exception takes precedence
   over the file read error and may not be a `SystemCallError`.
 - Reject reentrant parser operations during rewind and close safely if rewind raises.
+- Use the Ruby toolchain's ranlib when building the vendored library, including when the compiler has flags.
 
 ## [1.4.4] - 2026-11-23
 
