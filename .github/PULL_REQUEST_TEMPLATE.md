@@ -24,4 +24,4 @@ What you ran and what it printed. State what you could not verify as missing.
 - [ ] `CHANGELOG.md` `## [Unreleased]` updated for user-visible changes
 - [ ] `README.md`, `docs/` and `llms.txt` updated if methods, options or behaviour changed
 
-Keep the pull request a draft until it is ready: the maintainer agent merges a ready pull request once CI is green.
+Keep the pull request a draft until it is ready: the maintainer agent reviews it, and a maintainer merges it once CI is green and every comment is resolved.

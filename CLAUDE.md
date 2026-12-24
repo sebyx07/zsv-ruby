@@ -95,7 +95,7 @@ Changed `Gemfile`, the gemspec, `extconf.rb` or `ZSV_UPSTREAM`: `bin/setup` befo
 
 - **`CI OK` is the required check**: the aggregate job of `ci.yml`; every job must pass, skipped or cancelled counts as failed. Live rules: `gh api repos/sebyx07/zsv-ruby/rulesets`.
 - **A PR body claims only what the diff does.** Evidence you could not get is stated as missing.
-- One concern per PR. Keep it a draft (or `WIP` in the title) until ready: a ready, reviewed, green PR is merged by the bot.
+- One concern per PR. Keep it a draft (or `WIP` in the title) until ready: the bot merges its own and Dependabot's ready, green PRs; you merge yours once CI is green and every comment is resolved.
 - Fill `.github/PULL_REQUEST_TEMPLATE.md`. `bin/check` green on the tree the PR actually contains.
 - Titles that are contracts: `chore: zsv X.Y.Z` (the upgrade), `release: X.Y.Z` (the bump). The scheduled checkups find them by title.
 
@@ -107,4 +107,4 @@ Following upstream: zsv ships `X.Y.Z` → `chore: zsv X.Y.Z` (skill `upgrade-zsv
 
 ## AI-maintained
 
-Run by the developerz.ai maintainer agent; policy in `.dz/` (`README.md`, `maintainer/maintainer.yml`, `maintainer/reviewer.md`, `schedules/`). It triages issues, reviews every PR and **merges on green**, so soak and review happen before the push, not after. Outside changes to `.github/`, `bin/`, the `Rakefile`, the gemspec, `extconf.rb`, the zsv pin or `VERSION` stay with the owner; breaking changes ask the owner first.
+Run by the developerz.ai maintainer agent; policy in `.dz/` (`README.md`, `maintainer/maintainer.yml`, `maintainer/reviewer.md`, `schedules/`). It triages issues, reviews every PR and **merges its own and the dependency bots' on green** (a person merges the rest), so soak and review happen before the push, not after. Outside changes to `.github/`, `bin/`, the `Rakefile`, the gemspec, `extconf.rb`, the zsv pin or `VERSION` stay with the owner; breaking changes ask the owner first.

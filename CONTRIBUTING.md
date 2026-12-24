@@ -58,7 +58,7 @@ Security problems, including any crash on crafted input, go through [SECURITY.md
 
 ## How pull requests get merged
 
-This repo is maintained by [developerz.ai](https://developerz.ai). Its agent reviews every pull request, may request changes, and merges every pull request (contributors, members, bots) once you mark it ready for review and CI is green; keep it a draft until then. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Commit with an email linked to your GitHub account.
+This repo is maintained by [developerz.ai](https://developerz.ai). Its agent reviews every pull request, may ask for changes, and a maintainer merges it once you mark it ready for review, CI is green and every comment is resolved; keep it a draft until then. The agent merges only its own and the dependency bots' pull requests. The policy is in [`.dz/maintainer/maintainer.yml`](.dz/maintainer/maintainer.yml). Commit with an email linked to your GitHub account.
 
 Changes to CI, release, publishing or vendoring automation (`.github/`, `bin/`, the `Rakefile`, the gemspec, `ext/zsv/extconf.rb`, the zsv pin and vendored tree, `ZSV::VERSION`) are made by the owner only. Breaking changes are decided by the owner.
 
