@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Follow the invariants and prohibitions below on every change. This is the project brain for every agent run on this repository. Keep it **under 12,000 characters**: `bin/repo-guards` enforces the cap and the developerz.ai loader cuts the rest. Move detail down; never raise the cap.
+Follow the invariants and prohibitions below on every change. Keep this file **under 12,000 characters**: `bin/repo-guards` enforces the cap and the developerz.ai loader cuts the rest. Move detail down; never raise the cap.
 
 | Touching | Also read (auto-loads there) |
 |---|---|
@@ -56,6 +56,8 @@ Floors and platforms: the Ruby floor is `required_ruby_version` in the gemspec; 
 - Swallow errors: no blanket `rescue StandardError` that returns `nil` / `[]`; no ignored `enum zsv_status`; zsv must never drop data silently.
 - Add compat shims, deprecated aliases, dead-code comments or speculative abstractions.
 - Merge a breaking change (removed or renamed method or option, changed default, different rows for an input that parsed before, a raised Ruby floor) without the owner's decision.
+
+**Finding code:** ask the `ulsp` MCP server before grep: `explore`, `impact`.
 
 ## Commands
 
