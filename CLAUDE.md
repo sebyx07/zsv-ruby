@@ -57,6 +57,10 @@ Floors and platforms: the Ruby floor is `required_ruby_version` in the gemspec; 
 - Add compat shims, deprecated aliases, dead-code comments or speculative abstractions.
 - Merge a breaking change (removed or renamed method or option, changed default, different rows for an input that parsed before, a raised Ruby floor) without the owner's decision.
 
+## Finding code: ulsp
+
+Ask the `ulsp` MCP server before a grep and read loop: `explore` for where something is and how it works, `relations` for who calls it. Before you change a symbol run `impact`, and fix the cause its callers share. Grep stays right for strings, comments and config.
+
 ## Commands
 
 | Task | Command |
