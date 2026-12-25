@@ -1,14 +1,12 @@
 {
   "mcpServers": {
-    "codegraph": {
+    "ulsp": {
       "type": "stdio",
-      "command": "codegraph",
-      "args": ["serve", "--mcp"],
-      "env": {
-        "DO_NOT_TRACK": "1",
-        "CODEGRAPH_TELEMETRY": "0",
-        "CODEGRAPH_NO_UPDATE_CHECK": "1"
-      }
+      "command": "sh",
+      "args": [
+        "-c",
+        "command -v ulsp >/dev/null && exec ulsp serve --mcp; exec $(command -v bunx >/dev/null && echo bunx || echo npx -y) @developerz.ai/ulsp@latest serve --mcp"
+      ]
     },
     "sentry-mcp": {
       "type": "stdio",
