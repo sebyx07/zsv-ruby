@@ -12,6 +12,8 @@ under **Changed — breaking**, with what to do before upgrading.
 
 ## [Unreleased]
 
+## [1.4.4.2] - 2026-12-28
+
 ### Added
 - `columns:` returns only the named fields, in the order given:
   `ZSV.foreach(path, headers: true, columns: %w[id email])`, or by 0-based
