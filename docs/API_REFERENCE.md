@@ -177,7 +177,7 @@ Every method above takes the same keyword options.
 | `skip_lines` | Integer ≥ 0 | `0` | Number of leading rows to drop, before the header row. |
 | `liberal_parsing` | `true`, `false` | `true` | `false` raises on malformed CSV as `CSV` does. See [Malformed CSV](#malformed-csv). |
 | `encoding` | `Encoding` or name, optionally as `"bom\|NAME"` or `"NAME:NAME"` | String: its encoding. IO: its external encoding. Path: UTF-8 | Encoding the returned Strings are labelled with. Bytes are never transcoded. Must be ASCII-compatible for paths and IOs. |
-| `buffer_size` | Integer > 0 | `32768` | Most bytes read from the source at a time. Does not change the rows or the errors. |
+| `buffer_size` | Integer > 0 | `32768` | Bytes read from the source at a time; more in the middle of a row longer than that. Does not change the rows or the errors. |
 | `max_row_size` | Integer > 0 | `262144` | Longest row, in bytes, that parses; a longer row raises `ZSV::MalformedCSVError`. |
 | `max_columns` | Integer > 0 | `1024` | Most fields a row may have; a wider row raises `ZSV::MalformedCSVError`. |
 
@@ -207,8 +207,8 @@ ZSV.parse(data, columns: [2, 0])                       # => [["email", "id"], ["
 - An Integer is a 0-based column index. Anything else is a header, matched by equality. Without `headers:` only Integers are accepted.
 - Fields come in the order of `columns`. With headers the row is a Hash with those keys; a column given by index is keyed by its header.
 - A field the row does not have is `nil`. A blank line is still `[]` (with headers: every key mapped to `nil`).
-- When a header name repeats, its first column is used. Fields beyond the header row cannot be selected.
-- A column that does not exist raises: `ArgumentError` when you gave the headers yourself, before any file is opened; `ZSV::Error` (`column "x" not found in the header row`) when they come from the data.
+- When a header name repeats, the name selects its first column; an index selects any of them. Fields beyond the header row cannot be selected.
+- With headers, a column that does not exist raises: `ArgumentError` when you gave the headers yourself, before any file is opened; `ZSV::Error` (`column "x" not found in the header row`) when they come from the data.
 - An empty Array, a duplicate, a negative Integer, or a name without `headers:` raises `ArgumentError`.
 - `#headers`, `max_row_size`, `max_columns` and strict mode still see the whole row.
 
@@ -281,7 +281,7 @@ rows.each { |row| ... }
 
 - Detected: `Illegal quoting`, `Any value after quoted field isn't allowed`, `Unclosed quoted field` (`ZSV::MalformedCSVError`), and bytes invalid in the encoding (`ZSV::InvalidEncodingError`, `Invalid byte sequence in UTF-8 in line N.`).
 - The line number counts records as `CSV` does: a quoted field spanning several lines counts once.
-- When a line has both a quoting error and invalid bytes, `ZSV::InvalidEncodingError` is raised, as in `CSV`.
+- When a line has both a quoting error and invalid bytes, `ZSV::InvalidEncodingError` is raised, as in `CSV`. After the quoting error, `max_row_size` bytes are searched for them.
 - Rows dropped by `skip_lines` and fields left out by `columns` are checked too.
 
 ## Errors

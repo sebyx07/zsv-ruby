@@ -103,6 +103,38 @@ RSpec.describe 'ZSV malformed CSV handling' do
       end
     end
 
+    it 'raises for a malformed line that never ends' do
+      starts = [%(a"), %(a,b\n"c"d), %("a"\xC3\xA9)]
+      starts.product([1, 32_768]).each do |start, buffer_size|
+        served = 0
+        io = Object.new
+        start = start.b
+        io.define_singleton_method(:read) do |size|
+          raise 'read far past the malformed row' if served > 1_000_000
+
+          chunk = start.byteslice(served, size) || ''
+          chunk = chunk.ljust(size, 'x')
+          served += size
+          chunk
+        end
+        _, error = rows_then_error(ZSV.new(io, liberal_parsing: false, max_row_size: 5000, buffer_size: buffer_size))
+
+        expect(error).to be_a(ZSV::MalformedCSVError)
+        expect(error.message).to match(/Illegal quoting|Any value after quoted field/)
+      end
+    end
+
+    it 'looks for an invalid byte after a quoting error in max_row_size bytes, whatever buffer_size is' do
+      [[98, ZSV::InvalidEncodingError], [100, ZSV::MalformedCSVError]].each do |distance, expected|
+        data = %(a"#{'x' * distance}\xFF\n)
+        [1, 7, 32_768].each do |buffer_size|
+          _, error = rows_then_error(ZSV.new(StringIO.new(data), liberal_parsing: false, max_row_size: 100,
+                                                                 buffer_size: buffer_size))
+          expect([distance, buffer_size, error.class]).to eq([distance, buffer_size, expected])
+        end
+      end
+    end
+
     it 'raises for an input that starts with an invalid byte' do
       ["\x89", "\x89b\n", "\xC3"].each do |data|
         [1, 32_768].each do |buffer_size|
@@ -113,8 +145,8 @@ RSpec.describe 'ZSV malformed CSV handling' do
     end
 
     it 'does not count the bytes of an invalid character cut by a read as part of a row at the limit' do
-      [100, 5000].product(["\xC3", "\xE2\x82", "\xF0\x9F\x98"]).each do |size, cut|
-        data = "a,b\n#{'x' * size}#{cut}yy\n"
+      [100, 5000].product(["\xC3", "\xE2\x82", "\xF0\x9F\x98"], ["yy\n", '']).each do |size, cut, rest|
+        data = "a,b\n#{'x' * size}#{cut}#{rest}"
         errors = [1, 2, 3, 7, 32_768].map do |buffer_size|
           _, error = rows_then_error(ZSV.new(StringIO.new(data), liberal_parsing: false, max_row_size: size,
                                                                  buffer_size: buffer_size))

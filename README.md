@@ -131,7 +131,7 @@ An option the gem does not implement raises `ArgumentError`; nothing is silently
 
 ### Errors
 
-`ZSV::Error` is the base class. `ZSV::MalformedCSVError` and `ZSV::InvalidEncodingError` mirror `CSV`'s. The rows before a bad one are always returned before the error is raised. A missing file raises the usual `Errno::ENOENT`.
+`ZSV::Error` is the base class. `ZSV::MalformedCSVError` and `ZSV::InvalidEncodingError` mirror `CSV`'s. Methods that give rows one at a time (`foreach`, `shift`, `each`) return every row before a bad one, then raise; `read` and `parse` return all rows or raise. A missing file raises the usual `Errno::ENOENT`.
 
 ## Differences from `CSV`
 
@@ -161,7 +161,7 @@ zsv scans input with SIMD instructions and the extension builds Ruby rows direct
 
 **Current numbers are produced by CI**: the [Benchmarks workflow](https://github.com/sebyx07/zsv-ruby/actions/workflows/benchmark.yml) runs on every push to `main` that changes the extension, the library or a benchmark, on x86_64 and arm64 Linux, and prints the full output in each run's summary, with the Ruby version and commit.
 
-As a guide, in the maintainers' latest run of `bundle exec rake bench` (x86_64 Linux, Ruby 4.0), `ZSV.foreach` was about 4 to 6 times faster than `CSV.foreach` on plain data, about 10 times on columns that repeat their values and about 14 times on heavily quoted data, strict mode included. Reading 3 of 100 columns with `columns:` was over 20 times faster. ZSV made less than half the allocations and held a parsed file in about 40% less memory. That is one run on one machine, not a promise: the CI summaries and your own run are the reference.
+What to expect: the gain over `CSV` is largest on quoted fields, on columns that repeat their values and with `columns:`.
 
 Reproduce it on your own data and hardware:
 

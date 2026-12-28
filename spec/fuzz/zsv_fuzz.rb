@@ -56,6 +56,7 @@ module ZSVFuzz
 end
 
 require_relative 'generator'
+require_relative 'malformed_record'
 require_relative 'oracle'
 require_relative 'projection'
 require_relative 'properties'

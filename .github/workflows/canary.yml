@@ -85,6 +85,8 @@ jobs:
       - name: Vendor zsv main in place of the pin
         run: .github/scripts/vendor-zsv-ref.sh main
       - name: bin/check asan against it
+        env:
+          ZSV_KEEP_ASAN_BUILD: '1' # the runner is thrown away
         run: bin/check asan
 
   # New random input every month, against CSV, on the normal build and on the sanitizer build. A
@@ -99,6 +101,7 @@ jobs:
         build: [normal, sanitizers]
     env:
       BUILD: ${{ matrix.build }}
+      ZSV_KEEP_ASAN_BUILD: '1' # the runner is thrown away
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

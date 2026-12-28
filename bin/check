@@ -8,8 +8,10 @@
 #                             agents share the checkout); needs an extension already built.
 #   bin/check asan [command]  memory safety: clean rebuild with AddressSanitizer + UBSan, full
 #                             rspec (or the command, such as bin/fuzz) with the sanitizer
-#                             runtimes preloaded, then a clean rebuild of the normal extension.
-#                             Linux + gcc only (exit 75 elsewhere). CI's `sanitizers` job runs it.
+#                             runtimes preloaded, then a clean rebuild of the normal extension
+#                             (ZSV_KEEP_ASAN_BUILD=1 skips it, for a checkout that is thrown
+#                             away). Linux + gcc only (exit 75 elsewhere). CI's `sanitizers` job
+#                             runs it.
 #
 # Exit: 0 green · 75 environment missing (nothing was graded: run bin/setup) · 1 a check failed.
 # Every failure prints the step's output and the command that reruns just that step.
@@ -30,13 +32,14 @@
 set -uo pipefail
 # shellcheck source-path=SCRIPTDIR source=_dx.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
+require_bash
 cd "$ROOT" || exit 1
 
 RUBY_FILE_PATTERN='(\.rb|\.rake|\.gemspec|/Gemfile|/Rakefile)$|^(Gemfile|Rakefile)$'
 # Our C, never the vendored zsv source.
 C_FILE_PATTERN='^ext/zsv/[^/]+\.(c|h)$'
 
-usage() { sed -n '2,29p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
 
 mode="${1:-full}"
 case "$mode" in
@@ -118,9 +121,10 @@ run_step() {
 
 # rspec_step <name> <wrapper> <spec files…> -- <rspec args…> — one rspec process per file, up to
 # $max_jobs at once, each started through <wrapper>. Every process merges its results into
-# .rspec_status (rspec locks the file), so --only-failures sees them all.
+# .rspec_status (rspec locks the file), so --only-failures sees them all. Running no example at all
+# is a failure: it graded nothing.
 rspec_step() {
-  local name="$1" wrapper="$2" files=() file log total running=0 broken=() started=$SECONDS
+  local name="$1" wrapper="$2" files=() logs_run=() file log total running=0 broken=() started=$SECONDS
   shift 2
   while [ "$1" != -- ]; do
     files+=("$1")
@@ -133,6 +137,7 @@ rspec_step() {
       running=$((running - 1))
     fi
     log="$logs/${file//\//_}"
+    logs_run+=("$log")
     { "$wrapper" bundle exec rspec --format progress "$@" "$file" >"$log" 2>&1 && touch "$log.passed"; } &
     running=$((running + 1))
   done
@@ -142,7 +147,12 @@ rspec_step() {
     log="$logs/${file//\//_}"
     [ -e "$log.passed" ] || broken+=("$file")
   done
-  total="$(awk '/^[0-9]+ examples?, / { n += $1 } END { print n + 0 }' "$logs"/spec_*.rb)"
+  total="$(cat /dev/null "${logs_run[@]}" | awk '/^[0-9]+ examples?, / { n += $1 } END { print n + 0 }')"
+  if [ "${#broken[@]}" -eq 0 ] && [ "$total" -eq 0 ]; then
+    printf '  ✗ %s: no example ran (%s spec files)\n' "$name" "${#files[@]}"
+    failed+=("$name|bundle exec rspec${*:+ $*} ${files[*]}")
+    return
+  fi
   if [ "${#broken[@]}" -eq 0 ]; then
     printf '  ✔ %s (%ss): %s examples in %s files\n' "$name" "$((SECONDS - started))" "$total" "${#files[@]}"
     return
@@ -271,9 +281,8 @@ case "$mode" in
       mapfile -t spec_files < <(all_spec_files)
       rspec_step rspec-asan with_asan "${spec_files[@]}" --
     fi
-    # Leave the normal extension behind: an instrumented one aborts without LD_PRELOAD. A CI
-    # runner is thrown away.
-    if [ -z "${CI:-}" ]; then
+    # Leave the normal extension behind: an instrumented one aborts without LD_PRELOAD.
+    if [ "${ZSV_KEEP_ASAN_BUILD:-}" != 1 ]; then
       run_step clean-after bundle exec rake clean
       run_step compile bundle exec rake compile
     fi

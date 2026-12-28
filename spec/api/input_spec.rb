@@ -272,14 +272,28 @@ RSpec.describe 'ZSV input and enumeration' do
     end
 
     it 'is closed when its construction failed' do
+      GC.start
+      GC.disable
+      known = ObjectSpace.each_object(ZSV::Parser).to_a
       expect { ZSV::Parser.from_path('missing.csv') }.to raise_error(Errno::ENOENT)
+      failed = ObjectSpace.each_object(ZSV::Parser).reject { |parser| known.any? { |other| other.equal?(parser) } }
 
-      ObjectSpace.each_object(ZSV::Parser) do |parser|
-        next unless parser.closed?
+      expect(failed.size).to eq(1)
+      expect(failed.first).to be_closed
+      expect(failed.first.shift).to be_nil
+      expect(failed.first.read).to eq([])
+      expect { failed.first.rewind }.to raise_error(IOError)
+    ensure
+      GC.enable
+    end
 
-        expect(parser.shift).to be_nil
-        expect(parser.read).to eq([])
-        expect { parser.rewind }.to raise_error(IOError)
+    it 'returns a row as soon as an IO has it, without waiting for bytes that cannot be a byte order mark' do
+      { "a\n" => ['a'], "\n" => [] }.each do |first, row|
+        chunks = [first]
+        io = Object.new
+        io.define_singleton_method(:read) { |_size| chunks.shift || raise('waiting for more input') }
+
+        expect(ZSV.new(io).shift).to eq(row)
       end
     end
 

@@ -107,7 +107,7 @@ module ZSV
     # knows them once they are read.
     def columns(columns, headers)
       return if columns.nil?
-      unless columns.is_a?(Array) && columns.any? && columns.uniq.size == columns.size
+      unless columns.is_a?(Array) && !columns.empty? && columns.uniq.size == columns.size
         raise ArgumentError, "columns must be a non-empty Array without duplicates, got #{columns.inspect}"
       end
 

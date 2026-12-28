@@ -19,9 +19,12 @@
 #      release is not cut yet); the gem is never ahead of the pin. Gemfile.lock records the gem's
 #      own version: CI installs with a frozen lock and fails when the two differ.
 #
-# Exit: 0 clean · 1 a guard failed (each failure names the file and the fix).
+# Exit: 0 clean · 1 a guard failed (each failure names the file and the fix) · 75 bash is too old.
 set -uo pipefail
-cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+# shellcheck source-path=SCRIPTDIR source=_dx.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
+require_bash
+cd "$ROOT" || exit 1
 export LC_ALL=C.UTF-8
 
 MAX_CHARS=12000

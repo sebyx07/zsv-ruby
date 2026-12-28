@@ -27,9 +27,8 @@ end
 
 def compare(scenario)
   speeds = measure(scenario)
-  megabytes = BenchDatasets.megabytes(scenario.dataset)
   speeds.map do |label, ips|
-    { scenario: scenario.name, parser: label, ips: ips.round(3), mb_per_s: (ips * megabytes).round(1),
+    { scenario: scenario.name, parser: label, ips: ips.round(3), mb_per_s: (ips * scenario.megabytes).round(1),
       speedup: (ips / speeds.values.first).round(2) }
   end
 end

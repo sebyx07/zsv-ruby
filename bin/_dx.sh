@@ -24,6 +24,15 @@ env_missing() {
   exit "$EX_ENV"
 }
 
+# require_bash — exit 75 below bash 4.4: mapfile, `wait -n`, and empty arrays under `set -u`. macOS's
+# /bin/bash is 3.2, where a gate would carry on with an empty file list.
+require_bash() {
+  if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 4 ]; }; then
+    env_missing "$0 needs bash 4.4 or newer; this is $BASH_VERSION" \
+      "install a current bash and put it first on PATH (macOS: brew install bash)"
+  fi
+}
+
 # Puts the Ruby named in .ruby-version first on PATH (mise, then rbenv).
 # `use_ruby install` also installs it; without the argument a missing Ruby is exit 75.
 # ZSV_ANY_RUBY=1 accepts whatever Ruby is active (CI's matrix legs set it: they test other Rubies).

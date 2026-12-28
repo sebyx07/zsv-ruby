@@ -67,7 +67,7 @@ module BenchCompare
 
     def run(index)
       @io.puts(index)
-      answer = @io.gets or raise "a benchmark process died in #{BenchScenarios::ALL[index].name}"
+      answer = @io.gets or abort "bin/bench: #{BenchScenarios::ALL[index].name} failed, see above"
       JSON.parse(answer, symbolize_names: true)
     end
 
@@ -78,13 +78,13 @@ module BenchCompare
 
   module_function
 
-  # @return [Hash] best seconds and allocations of each side; base is nil when it cannot run it
+  # @return [Hash] best seconds and allocations of each side, without base when it lacks the feature
   def compare(index, base_lib, seconds)
     sides = { base: Side.new(base_lib), tree: Side.new(File.join(ROOT, 'lib')) }
     warm = sides.transform_values { |side| side.run(index) }
-    abort "#{BenchScenarios::ALL[index].name}: #{warm[:tree][:error]}" if warm[:tree][:error]
+    abort "bin/bench: this checkout does not support #{BenchScenarios::ALL[index].name}" unless warm[:tree]
 
-    sides.delete(:base).close if warm[:base][:error]
+    sides.delete(:base).close unless warm[:base]
     best_of(take_turns(sides, index, seconds))
   ensure
     sides.each_value(&:close)

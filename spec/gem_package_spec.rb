@@ -26,6 +26,16 @@ RSpec.describe 'gem package' do
     end
   end
 
+  it 'normalises the modes in every task that builds a gem' do
+    tasks, status = Open3.capture2(RbConfig.ruby, '-S', 'rake', '--prereqs', chdir: root)
+    expect(status).to be_success
+    prerequisites = tasks.split(/^rake /).to_h { |task| [task.lines.first&.chomp, task.lines.drop(1).map(&:strip)] }
+    builders = prerequisites.slice('build', *prerequisites.keys.grep(/\Agem:native:/))
+
+    expect(builders.size).to be > 1
+    expect(builders.values).to all(include('package:modes'))
+  end
+
   it 'builds without warnings, with the same file modes whatever the umask of the checkout' do
     in_private_copy do
       ZSVPackage.normalize_modes(files)

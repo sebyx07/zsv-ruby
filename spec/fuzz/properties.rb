@@ -25,11 +25,11 @@ module ZSVFuzz
       Mismatch.new(:matches_csv, 'ZSV against CSV', expected, actual) unless same?(expected, actual)
     end
 
-    # Strict mode rejects what CSV rejects: same rows, then same error, same line
+    # Strict mode rejects what CSV rejects: same rows, then same class, message and line
     def strict_matches_csv(kase)
       expected = Oracle.expected(kase) or return
       actual = Sources.string(kase, liberal_parsing: false)
-      return if same?(expected, actual, either_type: !kase.string.valid_encoding?)
+      return if same?(expected, actual) && (!expected.error&.malformed? || expected.error == actual.error)
 
       Mismatch.new(:strict_matches_csv, 'liberal_parsing: false against CSV', expected, actual)
     end
@@ -85,17 +85,15 @@ module ZSVFuzz
       Mismatch.new(:sources_agree, 'frozen fields in the source encoding', kase.encoding, outcome)
     end
 
-    # Messages are not compared: CSV has no limits, so no words for them. With
-    # +either_type+ a record holding a quoting error and an invalid byte may
-    # report either one.
-    def same?(expected, actual, either_type: false)
+    # Messages are not compared: CSV has no limits, so no words for them
+    def same?(expected, actual)
       return false unless expected.rows == actual.rows && expected.headers == actual.headers
 
       wanted = expected.error
       got = actual.error
       return wanted == got if wanted.nil? || got.nil?
 
-      wanted.line == got.line && (either_type || wanted.type == got.type)
+      wanted.type == got.type && wanted.line == got.line
     end
   end
 end

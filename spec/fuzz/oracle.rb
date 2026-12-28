@@ -27,6 +27,7 @@ module ZSVFuzz
       records, error = read_records
       return if error&.message&.match?(OTHER_LINE_ENDING)
 
+      error = first_error(records, error)
       # "Row limits": CSV has none, so the first record over one is found here
       over = records.index { |record| over_limit?(record) }
       if over
@@ -48,23 +49,27 @@ module ZSVFuzz
       kinds.first || "\n" if kinds.size <= 1
     end
 
-    # Every record before the malformed one, and the error
+    # Every record before the malformed one, and the quoting error if there is one. Invalid
+    # input is read as BINARY: some versions of CSV give no row before an invalid byte.
     def read_records
-      records, error = read(@data)
-      return [records, error] unless error&.type == 'InvalidEncodingError' && records.size < error.line - 1
+      return read(@data) if @data.valid_encoding?
 
-      read_before_invalid_byte(error)
+      records, error = read(@data.b)
+      [records.map { |record| label(record) }.take_while { |record| record.line.valid_encoding? }, error]
     end
 
-    # csv before 3.4.0 checks a whole String first: it gives no row before an invalid byte and
-    # counts physical lines. The rows and the number come from the same bytes in BINARY instead.
-    def read_before_invalid_byte(error)
-      records, earlier = read(@data.b)
-      valid = records.map { |record| label(record) }.take_while { |record| record.line.valid_encoding? }
-      return [valid, earlier] if earlier && valid.size == records.size
+    # The error of the record after +records+, which may have a quoting error, an invalid byte or both
+    def first_error(records, quoting_error)
+      return if quoting_error.nil? && @data.valid_encoding?
 
-      line = valid.size + 1
-      [valid, error.with(line: line, message: error.message.sub(/line \d+/, "line #{line}"))]
+      line = records.size + 1
+      start = records.sum { |record| record.line.bytesize }
+      malformed = MalformedRecord.new(@data.b.byteslice(start..), encoding: @data.encoding, max_row_size: max_row_size,
+                                                                  col_sep: @csv_options[:col_sep])
+      return Failure.over_limit(line) if malformed.over_limit?
+      return quoting_error unless malformed.invalid_byte?
+
+      Failure.new('InvalidEncodingError', line, "Invalid byte sequence in #{@data.encoding} in line #{line}.")
     end
 
     def read(data)
@@ -84,9 +89,11 @@ module ZSVFuzz
     end
 
     def over_limit?(record)
-      record.line.b.chomp(@csv_options[:row_sep].b).bytesize > @options.fetch(:max_row_size, 262_144) ||
+      record.line.b.chomp(@csv_options[:row_sep].b).bytesize > max_row_size ||
         record.fields.size > @options.fetch(:max_columns, 1024)
     end
+
+    def max_row_size = @options.fetch(:max_row_size, 262_144)
 
     def shape(records)
       return [records.map(&:fields), nil] unless @options[:headers]

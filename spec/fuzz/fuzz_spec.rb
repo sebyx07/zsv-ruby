@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'open3'
+require 'rbconfig'
 require_relative 'zsv_fuzz'
 
 # The same cases every time: a failure here is a change in behaviour, never luck.
@@ -26,5 +28,23 @@ RSpec.describe 'ZSV against CSV on generated input' do
 
     expect { ZSVFuzz.run(1..400, properties: [:matches_csv]) }
       .to raise_error(ZSVFuzz::Divergence, /ZSVFuzz\.check!\("42"\)/)
+  end
+
+  it 'notices the wrong error class for a record with a quoting error and an invalid byte' do
+    allow(ZSVFuzz::Sources).to receive(:string).and_wrap_original do |original, *args, **options|
+      outcome = original.call(*args, **options)
+      outcome.with(error: outcome.error&.with(type: 'MalformedCSVError'))
+    end
+
+    expect { ZSVFuzz.check!("a\"\xFF", encoding: 'UTF-8') }
+      .to raise_error(ZSVFuzz::Divergence, /strict_matches_csv.*InvalidEncodingError/m)
+  end
+
+  it 'refuses to run no case at all' do
+    [%w[--iterations 0], %w[--seconds -1]].each do |arguments|
+      output, status = Open3.capture2e(RbConfig.ruby, '-Ilib', 'spec/fuzz/cli.rb', *arguments)
+
+      expect([arguments, status.exitstatus]).to eq([arguments, 2]), output
+    end
   end
 end

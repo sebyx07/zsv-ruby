@@ -160,6 +160,8 @@ jobs:
       # Clean ASan + UBSan rebuild, the instrumentation check, RSpec with the
       # sanitizer runtimes preloaded: the recipe agents run locally before a C change.
       - name: bin/check asan
+        env:
+          ZSV_KEEP_ASAN_BUILD: '1' # the runner is thrown away
         run: bin/check asan
 
   package:

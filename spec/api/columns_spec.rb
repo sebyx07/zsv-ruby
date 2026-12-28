@@ -73,6 +73,11 @@ RSpec.describe 'ZSV columns:' do
       expect(parser.headers).to eq(%w[id name email name])
     end
 
+    it 'finds headers that are false or nil' do
+      expect(ZSV.parse("a,b\n", headers: [false, nil], columns: [false])).to eq([{ false => 'a' }])
+      expect(ZSV.parse("a,b\n", headers: [false, nil], columns: [nil])).to eq([{ nil => 'b' }])
+    end
+
     it 'is resolved again by #rewind' do
       parser = ZSV.new(data, headers: true, columns: ['email'])
       rows = parser.read

@@ -16,7 +16,7 @@ under **Changed — breaking**, with what to do before upgrading.
 - `columns:` returns only the named fields, in the order given:
   `ZSV.foreach(path, headers: true, columns: %w[id email])`, or by 0-based
   index with or without headers (`columns: [0, 3]`). The other fields are
-  scanned but never become Ruby Strings. A column the data does not have
+  scanned but never become Ruby Strings. A header the data does not have
   raises. `CSV` has no such option.
 - Precompiled gems include Ruby 4.1.
 
@@ -34,12 +34,14 @@ under **Changed — breaking**, with what to do before upgrading.
 - `liberal_parsing: false` checks the input in C while it is read: one pass
   over a file instead of two, and an IO is streamed instead of being read into
   memory whole.
-- `buffer_size` is the most bytes read from the source at a time, and defaults
-  to 32 KiB (was 256 KiB). How long a row can be is still `max_row_size`.
+- `buffer_size` is how much is read from the source at a time (more in the middle
+  of a longer row), and defaults to 32 KiB (was 256 KiB). How long a row can be is
+  still `max_row_size`.
 - An IO whose external encoding is UTF-16 or UTF-32 raises `ArgumentError`, as
   documented. It used to be parsed as bytes and returned garbage.
 - `ZSV::Parser.allocate` and `#dup` raise `TypeError`: they made a parser with no
-  input.
+  input. `ZSV::Parser.new` never calls a subclass's `#initialize`; it used to for an
+  IO, but not for a String or a path. Override `.new` instead.
 - Equal short fields may be the same frozen String object.
 
 ### Fixed

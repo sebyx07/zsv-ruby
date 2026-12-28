@@ -3,11 +3,13 @@
 #include "strict.h"
 #include <string.h>
 
-void zsv_strict_reset(zsv_strict_t *strict, rb_encoding *encoding, char delimiter)
+void zsv_strict_reset(zsv_strict_t *strict, rb_encoding *encoding, char delimiter,
+                      size_t max_length)
 {
     memset(strict, 0, sizeof(*strict));
     strict->encoding = encoding;
     strict->delimiter = delimiter;
+    strict->max_length = max_length;
     strict->last = '\n';
 }
 
@@ -118,20 +120,22 @@ static bool zsv_strict_has_line_ending(const char *data, size_t length)
 }
 
 /* CSV checks the encoding of a line before its quoting: an invalid byte
- * anywhere on the line of a quoting error is the error it reports. */
+ * anywhere on the line of a quoting error is the error it reports. Read on from
+ * the quoting error to the end of its line, or for max_length bytes: a line
+ * that never ends must not keep the error from being raised. */
 static void zsv_strict_finish_line(zsv_strict_t *strict, const char *data, size_t length)
 {
     zsv_strict_error_t quoting_error = strict->error;
+    size_t window = length < strict->lookahead ? length : strict->lookahead;
 
     strict->error = ZSV_STRICT_OK;
-    size_t valid = zsv_strict_check_encoding(strict, data, length);
+    size_t valid = zsv_strict_check_encoding(strict, data, window);
     strict->invalid_length = 0; /* zsv got nothing after the quoting error */
-    if (zsv_strict_has_line_ending(data, valid)) {
-        strict->error = quoting_error;
-        strict->line_open = false;
-    } else if (strict->error) {
-        strict->line_open = false;
-    } else {
+    strict->lookahead -= window;
+
+    bool line_ended = zsv_strict_has_line_ending(data, valid);
+    strict->line_open = !line_ended && !strict->error && strict->lookahead > 0;
+    if (line_ended || !strict->error) {
         strict->error = quoting_error;
     }
 }
@@ -150,14 +154,12 @@ size_t zsv_strict_check(zsv_strict_t *strict, const char *data, size_t length)
     strict->error = ZSV_STRICT_OK;
 
     size_t accepted = zsv_strict_check_quoting(strict, data, valid);
-    if (!strict->error) {
+    if (strict->error) {
+        strict->partial_length = 0;
+        strict->lookahead = strict->max_length;
+        zsv_strict_finish_line(strict, data + accepted, length - accepted);
+    } else {
         strict->error = encoding_error;
-    } else if (!zsv_strict_has_line_ending(data + accepted, valid - accepted)) {
-        if (encoding_error) {
-            strict->error = encoding_error;
-        } else {
-            strict->line_open = true;
-        }
     }
     return accepted;
 }
@@ -169,8 +171,11 @@ bool zsv_strict_wants_more(const zsv_strict_t *strict)
 
 zsv_strict_error_t zsv_strict_finish(zsv_strict_t *strict)
 {
-    bool line_open = !strict->error || strict->line_open;
-    if (line_open && strict->partial_length > 0) {
+    bool cut_character = strict->partial_length > 0;
+    if (!strict->error && cut_character) {
+        strict->error = ZSV_STRICT_INVALID_ENCODING;
+        strict->invalid_length = strict->partial_length;
+    } else if (strict->line_open && cut_character) {
         strict->error = ZSV_STRICT_INVALID_ENCODING;
     } else if (!strict->error && strict->state == ZSV_STRICT_QUOTED) {
         strict->error = ZSV_STRICT_UNCLOSED_QUOTE;

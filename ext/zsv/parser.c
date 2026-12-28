@@ -303,8 +303,8 @@ static size_t zsv_parser_read_size(const zsv_ruby_parser_t *parser, size_t space
 }
 
 /* The first read. zsv asks for three bytes to look for a byte order mark, and
- * takes fewer for an input without one: collect them all, whatever pieces an
- * IO returns. Every later read returns what the source has. */
+ * takes fewer for an input without one. An IO can return the mark in pieces:
+ * collect it, but never wait for more once the bytes cannot be one. */
 static size_t zsv_read_start(zsv_ruby_parser_t *parser, char *buffer, size_t size)
 {
     size_t length = 0;
@@ -312,7 +312,7 @@ static size_t zsv_read_start(zsv_ruby_parser_t *parser, char *buffer, size_t siz
     do {
         piece = zsv_source_read(parser, buffer + length, size - length);
         length += piece;
-    } while (piece > 0 && length < size);
+    } while (piece > 0 && length < size && !memcmp(buffer, BYTE_ORDER_MARK, length));
     return length;
 }
 
@@ -493,7 +493,8 @@ static void zsv_parser_reset_state(zsv_ruby_parser_t *parser)
     parser->file_error = 0;
     parser->exception_state = 0;
     parser->pending_error = Qnil;
-    zsv_strict_reset(&parser->strict, parser->options.encoding, parser->options.delimiter);
+    zsv_strict_reset(&parser->strict, parser->options.encoding, parser->options.delimiter,
+                     parser->options.max_row_size);
     parser->row_buffer = rb_ary_new();
 
     /* Given headers are the column names; otherwise the first row has them */

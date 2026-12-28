@@ -30,8 +30,10 @@ typedef enum {
 typedef struct {
     rb_encoding *encoding;
     char delimiter;
+    size_t max_length;        /* longest record: how far to read on after a quoting error */
     char last;                /* last byte checked; a line ending at the start of the input */
     bool line_open;           /* a quoting error was found, the rest of its line is not checked */
+    size_t lookahead;         /* bytes of that line still to check */
     zsv_strict_state_t state; /* quoting state at the end of the last chunk */
     zsv_strict_error_t error; /* first error; nothing after it reaches zsv */
     size_t partial_length;    /* bytes of a character that the last chunk cut in two */
@@ -40,7 +42,8 @@ typedef struct {
 } zsv_strict_t;
 
 /* Start over at the beginning of an input */
-void zsv_strict_reset(zsv_strict_t *strict, rb_encoding *encoding, char delimiter);
+void zsv_strict_reset(zsv_strict_t *strict, rb_encoding *encoding, char delimiter,
+                      size_t max_length);
 
 /* Check the next chunk. Returns how many of its bytes zsv may see: all of them,
  * or those before the first error. */

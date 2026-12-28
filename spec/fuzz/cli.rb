@@ -23,9 +23,9 @@ module ZSVFuzz
     def parse(argv)
       options = {}
       OptionParser.new do |parser|
-        parser.on('--seconds N', Float) { |value| options[:seconds] = value }
+        parser.on('--seconds N', Float) { |value| options[:seconds] = positive(value) }
         parser.on('--seed S', Integer) { |value| options[:seed] = value }
-        parser.on('--iterations N', Integer) { |value| options[:iterations] = value }
+        parser.on('--iterations N', Integer) { |value| options[:iterations] = positive(value) }
       end.parse!(argv)
       raise OptionParser::InvalidArgument, argv.join(' ') if argv.any?
 
@@ -35,12 +35,19 @@ module ZSVFuzz
       exit 2
     end
 
-    # --iterations runs exactly that many cases; otherwise the clock decides
+    def positive(value)
+      return value if value.positive?
+
+      raise OptionParser::InvalidArgument, "#{value} (must be more than 0)"
+    end
+
+    # --iterations runs exactly that many cases; otherwise the clock decides, after
+    # the first: a run that checked nothing must not pass
     def run_until(seed, iterations, deadline)
       cases = 0
       current = seed
       ZSVFuzz.run(iterations ? (seed...(seed + iterations)) : (seed..)) do |case_seed|
-        return cases if iterations.nil? && now > deadline
+        return cases if iterations.nil? && cases.positive? && now > deadline
 
         record_progress(current = case_seed)
         cases += 1
