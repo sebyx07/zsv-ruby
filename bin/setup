@@ -41,5 +41,6 @@ Ready. Next steps:
   bin/check fast    inner loop: lint on changed files + compile + specs not tagged :slow
   bin/check         the pre-PR gate, same as CI: lint + compile + full rspec
   bin/console       IRB with ZSV loaded from this checkout
-  bundle exec rake bench    benchmarks against the CSV stdlib
+  bin/fuzz          random input and options, ZSV against CSV
+  bin/bench         this checkout against another commit; bundle exec rake bench: against CSV
 TXT

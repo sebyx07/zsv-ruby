@@ -30,6 +30,13 @@ RSpec.describe 'ZSV compatibility with CSV' do
     'ragged rows' => "a,b,c\n1\n1,2,3,4\n",
     'non-ASCII text' => "näme,värde\nå,日本\n",
     'a quoted field at the end of the input' => %(a,"b"),
+    'escaped quotes at the end of the input' => %(a,"x ""y"""),
+    'an escaped quote inside the last field' => %(a,"x ""y"),
+    'a field of one escaped quote at the end of the input' => %(a,""""),
+    'an empty quoted field at the end of the input' => %(a,""),
+    'a trailing separator at the end of the input' => 'a,b,',
+    'a lone CR at the end of the input' => %(a,"x ""y"""\r),
+    'a blank line after escaped quotes' => %(a,"x ""y"""\n\n),
     'a NUL byte' => "a\0b,c\n",
     'a field longer than a row buffer chunk' => "a,#{'x' * 50_000},c\n1,2,3\n",
     'many columns' => "#{(1..1000).to_a.join(',')}\n"
@@ -78,6 +85,41 @@ RSpec.describe 'ZSV compatibility with CSV' do
 
       expect(data).to eq('a,b')
       expect(data).not_to be_frozen
+    end
+  end
+
+  describe 'an empty headers: Array' do
+    it 'names no column, so every field is beyond the header row' do
+      data = "a,b\n\n1,2\n"
+
+      # "Fields beyond the header row": CSV has them under nil, ZSV under their index
+      expect(CSV.parse(data, headers: []).map(&:to_h)).to eq([{ nil => 'a' }, {}, { nil => '1' }])
+      expect(ZSV.parse(data, headers: [])).to eq([{ 0 => 'a', 1 => 'b' }, {}, { 0 => '1', 1 => '2' }])
+    end
+  end
+
+  describe 'the last field of an input without a final newline' do
+    it 'matches CSV for a quoted field of escaped quotes, wherever the input is cut into reads' do
+      ['', 'x', 'x y'].product(['', 'z'], [0, 1, 2, 3, 4]).each do |before, after, pairs|
+        data = %(h\na,"#{before}#{'""' * pairs}#{after}")
+        expected = csv_rows(data)
+
+        (1..data.bytesize).to_a.product([true, false]).each do |buffer_size, lenient|
+          options = { buffer_size: buffer_size, liberal_parsing: lenient }
+          zsv_rows_by_entry_point(data, **options).each do |entry_point, rows|
+            expect([data, options, entry_point, rows]).to eq([data, options, entry_point, expected])
+          end
+        end
+      end
+    end
+
+    it 'runs to the end of the input when it is not closed' do
+      { %(a,"b) => 'b', %(a,"b\n) => "b\n", %(a,"b""c) => 'b"c', %(a,"b"") => 'b"', %(a,"""b,\r\n) => %("b,\r\n),
+        %(a,") => '"', %(a,""") => '"' }.each do |data, field|
+        (1..data.bytesize).each do |buffer_size|
+          expect([data, ZSV.parse(data, buffer_size: buffer_size)]).to eq([data, [['a', field]]])
+        end
+      end
     end
   end
 
@@ -157,6 +199,7 @@ RSpec.describe 'ZSV compatibility with CSV' do
 
     it 'matches CSV for headers given as a CSV line' do
       expect_parity("1,2\n3,4\n", headers: 'x,y')
+      expect_parity("a,b\n1,2\n", headers: '') # no names in it: the first row has them
       expect_parity("1;2\n", headers: 'x;"y;z"', col_sep: ';')
     end
   end

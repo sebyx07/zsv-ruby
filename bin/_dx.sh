@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# Shared helpers for bin/setup, bin/check and bin/console. Sourced, never run.
+# Shared helpers for the scripts in bin/. Sourced, never run.
 # shellcheck disable=SC2034  # variables here are read by the scripts that source this file
 #
 # Exit codes used by every script:
@@ -85,4 +85,18 @@ require_toolchain() {
 # extension_built — true when a compiled extension is in lib/zsv/.
 extension_built() {
   compgen -G "$ROOT/lib/zsv/zsv.so" >/dev/null || compgen -G "$ROOT/lib/zsv/zsv.bundle" >/dev/null
+}
+
+# lock_build — one compile at a time per checkout: takes the lock the Rakefile's compile tasks
+# take (ext/, see BUILD_LOCK there) and holds it until the calling script exits, so nobody
+# replaces lib/zsv/zsv.so under a running suite. Waits, saying so. Without flock(1) (macOS) only
+# the compile itself is locked, by rake.
+lock_build() {
+  command -v flock >/dev/null 2>&1 || return 0
+  exec 9<"$ROOT/ext"
+  if ! flock --nonblock 9; then
+    printf 'Another build holds this checkout (one compiled artifact): waiting for it to finish.\n'
+    flock 9
+  fi
+  export ZSV_BUILD_LOCKED=1
 }

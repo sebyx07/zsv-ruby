@@ -14,5 +14,5 @@ The zsv source is vendored in the repository and shipped inside the gem, pinned 
 SHA-256, and the gem version mirrors it: gem `X.Y.Z` wraps zsv `X.Y.Z`.
 
 It is a public project maintained by the developerz.ai agent under the policy in
-`.dz/maintainer/maintainer.yml`. Where things live: `CLAUDE.md` § Architecture. The C rules:
+`.dz/maintainer/maintainer.yml`. Where things live: `CLAUDE.md` § Structure. The C rules:
 `ext/CLAUDE.md`. What users are told: `README.md`, `docs/API_REFERENCE.md`.

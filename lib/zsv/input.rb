@@ -2,8 +2,7 @@
 
 module ZSV
   # Turns what the caller passed (CSV text, a path, an IO) plus its options
-  # into the arguments of the C extension, running the strict check when
-  # +liberal_parsing: false+ asks for it.
+  # into the arguments of the C extension.
   module Input
     READ_MODE = /\Ar[bt]?(?::(?<encoding>.+))?\z/
 
@@ -18,7 +17,6 @@ module ZSV
       native = Options.normalize(options)
       string = string.encode(Encoding::UTF_8) unless string.encoding.ascii_compatible?
       native[:encoding] ||= string.encoding
-      StrictValidator.validate_string(string, col_sep: Options.col_sep(options)) if Options.strict?(options)
       [string, native]
     end
 
@@ -29,12 +27,7 @@ module ZSV
     def path(path, mode, options)
       path = File.path(path)
       native = Options.normalize(mode_options(mode).merge(options))
-      encoding = native[:encoding] || Encoding::UTF_8
-      check_ascii_compatible(encoding)
-
-      if Options.strict?(options)
-        StrictValidator.validate_file(path, col_sep: Options.col_sep(options), encoding: encoding)
-      end
+      check_ascii_compatible(native[:encoding])
       [path, native]
     end
 
@@ -44,15 +37,15 @@ module ZSV
     #   fields are labelled with the IO's external encoding, as CSV does
     def io(io, options)
       native = Options.normalize(options)
-      check_ascii_compatible(native[:encoding]) if native[:encoding]
-      encoding = io.external_encoding if io.respond_to?(:external_encoding)
-      native[:encoding] ||= encoding if encoding&.ascii_compatible?
-      [io, native]
+      native[:encoding] ||= io.external_encoding if io.respond_to?(:external_encoding)
+      check_ascii_compatible(native[:encoding])
+      [io, native.compact]
     end
 
     # The parser works on bytes: it cannot find separators in UTF-16 or UTF-32.
+    # @param encoding [Encoding, nil] nil stands for the default, UTF-8
     def check_ascii_compatible(encoding)
-      return if encoding.ascii_compatible?
+      return if encoding.nil? || encoding.ascii_compatible?
 
       raise ArgumentError, "encoding must be ASCII-compatible for files and IOs, got #{encoding}"
     end
@@ -60,14 +53,15 @@ module ZSV
     # Decides what a String given to ZSV.new is: data when it is empty or
     # holds a line ending or a NUL byte, else the path of an existing file,
     # else data when it holds the column separator, else a path (which will
-    # not be found).
+    # not be found). Looks at bytes: the String can be invalid in its encoding.
     #
     # @return [Boolean] true for CSV data, false for a path
     def data?(string, col_sep)
-      return true if string.empty? || string.match?(/[\r\n\0]/)
-      return false if File.file?(string)
+      bytes = string.b
+      return true if bytes.empty? || bytes.match?(/[\r\n\0]/)
+      return false if File.file?(bytes)
 
-      string.include?(col_sep)
+      bytes.include?(col_sep)
     end
 
     # A Pathname answers #read too, with the whole file each time: it is a

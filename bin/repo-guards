@@ -3,7 +3,8 @@
 #
 #   1. Parity: .github/workflows/ci.yml still runs the full bin/check and this script, and
 #      bin/check still runs this script. Otherwise "green locally" stops meaning "green in CI"
-#      without anyone noticing.
+#      without anyone noticing. Every job of ci.yml is in ci-ok's `needs`: the one required check
+#      grades nothing else.
 #   2. Agent surface: the files an agent reads as instructions (CLAUDE.md, nested CLAUDE.md,
 #      AGENTS.md, .claude/, .dz/, llms.txt, .mcp.json) carry no zero-width or bidi control
 #      characters and no HTML comments (both invisible in review, both read by the model);
@@ -15,7 +16,8 @@
 #   4. Version sync: gem X.Y.Z wraps zsv X.Y.Z. The first three segments of ZSV::VERSION
 #      (lib/zsv/version.rb) equal the pin in ext/zsv/ZSV_UPSTREAM; a gem-only release appends a
 #      fourth segment (X.Y.Z.N). The pin may be ahead of the gem (a zsv upgrade is merged, its
-#      release is not cut yet); the gem is never ahead of the pin.
+#      release is not cut yet); the gem is never ahead of the pin. Gemfile.lock records the gem's
+#      own version: CI installs with a frozen lock and fails when the two differ.
 #
 # Exit: 0 clean · 1 a guard failed (each failure names the file and the fix).
 set -uo pipefail
@@ -45,6 +47,10 @@ if [ -f "$ci" ]; then
     fail "$ci no longer runs the full bin/check" "CI must run the local gate: restore a step whose command ends in 'bin/check'."
   uncommented "$ci" | matches '(^|[[:space:]])bin/repo-guards[[:space:]]*$' ||
     fail "$ci no longer runs bin/repo-guards" "Restore a step whose command ends in 'bin/repo-guards'."
+  graded=$(sed -nE 's/^    needs: \[(.*, .*)\].*/\1/p' "$ci" | tr -d ' ' | tr ',' '\n' | sort)
+  jobs=$(sed -n '/^jobs:/,$p' "$ci" | sed -nE 's/^  ([a-z][a-z0-9_-]*):$/\1/p' | grep -vx ci-ok | sort)
+  [ "$graded" = "$jobs" ] ||
+    fail "$ci: ci-ok does not need every other job" "$(diff <(echo "$graded") <(echo "$jobs") | grep '^[<>]')"
 else
   fail "$ci is missing" "The gate needs a CI workflow that runs bin/check."
 fi
@@ -103,6 +109,10 @@ else
     fail "gem version $gem_version is ahead of the pinned zsv $zsv_version" "The gem version mirrors the vendored zsv: release $zsv_version, or $zsv_version.N for a gem-only release. Upgrade zsv with skill upgrade-zsv, never by editing version.rb."
   fi
 fi
+
+locked_version=$(sed -nE 's/^    zsv \(([^)]*)\)$/\1/p' Gemfile.lock 2>/dev/null)
+[ "$locked_version" = "$gem_version" ] ||
+  fail "Gemfile.lock has zsv ${locked_version:-(none)}, lib/zsv/version.rb has $gem_version" "Run 'bundle install' and commit Gemfile.lock."
 
 if [ "$failures" -gt 0 ]; then
   printf '\nbin/repo-guards: FAILED (%s)\n' "$failures"

@@ -58,8 +58,11 @@ a bug in the C is a segfault, memory corruption or a leak in their application, 
 
 **zsv lifecycle**
 - `zsv_finish` reachable twice for one `zsv_parser`, or not at all before `zsv_delete` on a path
-  that still expects the final row (input without a trailing newline). It runs exactly once: at
-  EOF in `shift`, or in close, never both.
+  that still expects the final row (input without a trailing newline). It runs at most once, at
+  EOF only: never when an error is pending (the partial row must not surface), never from close,
+  free or rewind.
+- An error found in the data (strict mode, `max_row_size`, `max_columns`) raised before the rows
+  buffered ahead of it were returned: those rows are lost, and how many depends on `buffer_size`.
 - `zsv_delete` reachable twice (close then free, rewind then close), or any zsv call on a parser
   after `zsv_delete` or after close. `closed` must be checked first by every method.
 - A pointer from `zsv_get_cell` used after the row callback returns or after the next
@@ -102,9 +105,9 @@ a bug in the C is a segfault, memory corruption or a leak in their application, 
   vendored tree is never edited by hand.
 - A `ZSV_UPSTREAM` change without the re-vendored tree, a CHANGELOG entry and before/after
   `rake bench` output in the PR body, or with a SHA-256 that is not the upstream tag tarball's.
-- A host-specific flag (`-march=native`, `-mavx2`) reaching the portable path of `extconf.rb`
-  (`--enable-portable`, `ZSV_PORTABLE=1`, every cross-build of a precompiled gem): that gem dies
-  with SIGILL on another CPU. `-w` or a `#pragma` silencing a warning instead of fixing it.
+- A host-specific flag (`-march=native`, `-mavx2`) reaching the default path of `extconf.rb`
+  or a cross-build of a precompiled gem: the binary dies with SIGILL on another CPU. Only
+  `--enable-native` / `ZSV_NATIVE=1` may add one, to a source build. `-w` or a `#pragma` silencing a warning instead of fixing it.
 - A new file the gemspec's `spec.files` does not match (it would not ship), or a shipped file
   that is not needed to build.
 - A new runtime dependency in `zsv.gemspec`.
@@ -143,11 +146,9 @@ a valid review.
 
 - Style in C or Ruby: `.clang-format` and `.rubocop.yml` own it, CI enforces both.
 - Anything inside `ext/zsv/vendor/` line by line (warnings, style, `TODO`s): it is upstream's.
-- `rb_str_freeze` on returned field Strings, or rows returned as frozen Strings in plain
+- Freezing returned field Strings, equal short fields sharing one String object, or rows returned as frozen Strings in plain
   `Array`s / `Hash`es rather than `CSV::Row`: by design, documented.
 - `xmalloc` / `RB_ALLOC` results not checked for NULL: they raise `NoMemoryError` instead.
-- A source build targeting the build machine's CPU by default: by design; `--enable-portable`
-  is the documented opt-out.
 - The parser type not being write-barrier protected: by design, it is always rescanned.
 - Hardcoded CSV inputs and expected rows in specs; `GC.stress` / `GC.compact` loops in specs.
 - Benchmarks comparing against the `csv` gem version in `Gemfile.lock`: that is the baseline.

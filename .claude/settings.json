@@ -1,6 +1,19 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-settings.json",
   "permissions": {
-    "defaultMode": "bypassPermissions"
+    "defaultMode": "bypassPermissions",
+    "deny": [
+      "Edit(/ext/zsv/vendor/**)",
+      "Bash(git add -A *)",
+      "Bash(git add --all *)",
+      "Bash(git add . *)",
+      "Bash(git stash *)",
+      "Bash(git worktree add *)",
+      "Agent(isolation:worktree)",
+      "Bash(gem push *)",
+      "Bash(gem yank *)",
+      "Bash(rake release *)",
+      "Bash(bundle exec rake release *)"
+    ]
   }
 }

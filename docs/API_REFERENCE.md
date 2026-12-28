@@ -127,6 +127,8 @@ first = parser.shift
 second = parser.shift
 ```
 
+When the next row cannot be returned (malformed input in strict mode, a row over a limit), every row before it is returned first and the call that reaches it raises. The parser is closed after an error.
+
 ### #each { |row| } → self
 
 Yields the remaining rows. Without a block returns an `Enumerator`. `#each_row` is an alias.
@@ -142,7 +144,7 @@ Returns the remaining rows. `#to_a` is an alias.
 
 ### #headers → Array | nil
 
-The header names: the given ones with `headers: Array`/`String`; with `headers: true` the first row, available once a row has been read (`nil` before that); `nil` without headers.
+The header names: the given ones with `headers: Array`/`String`; with `headers: true` the first row, available once a row has been read (`nil` before that); `nil` without headers. With `columns:` it is still the whole header row.
 
 ```ruby
 parser = ZSV.open("data.csv", headers: true)
@@ -171,10 +173,11 @@ Every method above takes the same keyword options.
 | `col_sep` | String of one ASCII character, not `"`, `\n` or `\r` | `","` | Field separator. |
 | `quote_char` | `"\""` | `"\""` | Accepted only for call-site compatibility; zsv supports no other quote character. |
 | `row_sep` | `:auto`, `"\n"`, `"\r\n"`, `"\r"` | `:auto` | Accepted only for call-site compatibility; `\n`, `\r\n` and `\r` are always all recognised, whichever value is given. |
+| `columns` | Array of header names and column indexes | all | Return only these fields, in this order. ZSV only. See [columns](#columns). |
 | `skip_lines` | Integer ≥ 0 | `0` | Number of leading rows to drop, before the header row. |
 | `liberal_parsing` | `true`, `false` | `true` | `false` raises on malformed CSV as `CSV` does. See [Malformed CSV](#malformed-csv). |
 | `encoding` | `Encoding` or name, optionally as `"bom\|NAME"` or `"NAME:NAME"` | String: its encoding. IO: its external encoding. Path: UTF-8 | Encoding the returned Strings are labelled with. Bytes are never transcoded. Must be ASCII-compatible for paths and IOs. |
-| `buffer_size` | Integer > 0 | `262144` | Size in bytes of the read buffer. Does not change the rows. |
+| `buffer_size` | Integer > 0 | `32768` | Most bytes read from the source at a time. Does not change the rows or the errors. |
 | `max_row_size` | Integer > 0 | `262144` | Longest row, in bytes, that parses; a longer row raises `ZSV::MalformedCSVError`. |
 | `max_columns` | Integer > 0 | `1024` | Most fields a row may have; a wider row raises `ZSV::MalformedCSVError`. |
 
@@ -186,7 +189,28 @@ ZSV.foreach("export.csv", skip_lines: 2, headers: true) { |row| ... }
 ZSV.parse("1,2\n3,4\n", headers: %w[id value])   # => [{"id" => "1", "value" => "2"}, ...]
 ZSV.read("latin1.csv", encoding: "ISO-8859-1")
 ZSV.read("excel.csv", encoding: "bom|utf-8")     # same as the default: a BOM is always dropped
+ZSV.foreach("wide.csv", headers: true, columns: %w[id email]) { |row| ... }
 ```
+
+### columns
+
+Returns only the named fields. The others are scanned but never become Ruby Strings. `CSV` has no such option.
+
+```ruby
+data = "id,name,email\n1,Ada,ada@example.com\n"
+
+ZSV.parse(data, headers: true, columns: %w[email id])  # => [{"email" => "ada@example.com", "id" => "1"}]
+ZSV.parse(data, headers: true, columns: [0, "email"])  # => [{"id" => "1", "email" => "ada@example.com"}]
+ZSV.parse(data, columns: [2, 0])                       # => [["email", "id"], ["ada@example.com", "1"]]
+```
+
+- An Integer is a 0-based column index. Anything else is a header, matched by equality. Without `headers:` only Integers are accepted.
+- Fields come in the order of `columns`. With headers the row is a Hash with those keys; a column given by index is keyed by its header.
+- A field the row does not have is `nil`. A blank line is still `[]` (with headers: every key mapped to `nil`).
+- When a header name repeats, its first column is used. Fields beyond the header row cannot be selected.
+- A column that does not exist raises: `ArgumentError` when you gave the headers yourself, before any file is opened; `ZSV::Error` (`column "x" not found in the header row`) when they come from the data.
+- An empty Array, a duplicate, a negative Integer, or a name without `headers:` raises `ArgumentError`.
+- `#headers`, `max_row_size`, `max_columns` and strict mode still see the whole row.
 
 ### skip_lines
 
@@ -196,20 +220,25 @@ ZSV.read("excel.csv", encoding: "bom|utf-8")     # same as the default: a BOM is
 
 ZSV parses bytes and labels the resulting Strings; it does not transcode. `"ISO-8859-1:UTF-8"` (transcoding in `CSV`) raises `ArgumentError`; `"UTF-8:UTF-8"` and `"UTF-8:-"` are accepted. A String in an encoding that is not ASCII-compatible (UTF-16, UTF-32) is converted to UTF-8 before parsing and yields UTF-8 fields; for paths and IOs such an encoding raises `ArgumentError`.
 
+`col_sep` is matched as a byte. In Shift_JIS, Windows-31J, Big5, GBK and GB18030 the second byte of a character can be an ASCII byte such as `|` or `\`; with that `col_sep` the character is split in two, in strict mode too. `,`, `;`, tab and `"` are never part of a character. For such data with `col_sep: "|"`, convert it to UTF-8 before parsing.
+
 In the default lenient mode bytes are not checked against the encoding: a field can come back with `valid_encoding? == false`. With `liberal_parsing: false` invalid bytes raise `ZSV::InvalidEncodingError`.
 
 ### max_row_size, buffer_size
 
-A row of up to `max_row_size` bytes always parses completely, whatever `buffer_size` is: the parser's buffer is at least `buffer_size` and at least `max_row_size + 1` bytes, allocated when the parser is created. The size counts the row's raw bytes (quotes and escaped quotes included) without its line ending; a quoted field spanning several lines is part of one row.
+A row of up to `max_row_size` bytes always parses completely, whatever `buffer_size` is. The size counts the row's raw bytes (quotes and escaped quotes included) without its line ending; a quoted field spanning several lines is part of one row.
 
-A longer row raises `ZSV::MalformedCSVError` ("Row longer than max_row_size (262144 bytes) in line 2.", `#line_number` the 1-based record) instead of being returned cut short. Rows already returned stay valid. For data with longer rows, set `max_row_size` above the longest one; the buffer grows with it.
+A longer row raises `ZSV::MalformedCSVError` ("Row longer than max_row_size (262144 bytes) in line 2.", `#line_number` the 1-based record) instead of being returned cut short. Every row before it is returned first. For data with longer rows, set `max_row_size` above the longest one; the parser's memory grows with it.
 
 `max_columns` works the same way: a wider row raises ("Row with more than max_columns (1024) fields in line 1.") rather than losing its last fields.
+
+`buffer_size` is the size of one read from the file or IO. A smaller value means more reads and fewer rows parsed ahead of the one you are using; it never changes what is returned.
 
 ## Rows
 
 - Without headers a row is an `Array` of Strings; with headers it is a `Hash` with the header names as String keys, in header order.
 - All field and key Strings are frozen. The Arrays and Hashes are not.
+- Equal short fields may be the same String object. That is invisible unless you compare identity (`equal?`, `compare_by_identity`).
 - An empty field is `""`, quoted or not. A blank line is `[]` (with headers: every key mapped to `nil`).
 - With headers, a row shorter than the header row has `nil` for the missing fields. A row longer than the header row keeps the extra fields under their Integer column index (`{"a" => "1", "b" => "2", 2 => "3"}`).
 - When a header name repeats, its first column wins, as in `CSV::Row#to_h`.
@@ -243,17 +272,23 @@ rescue ZSV::MalformedCSVError => e
 end
 ```
 
+The input is checked as it is read, in one pass and in constant memory, for paths, Strings and IOs (pipes included). As in `CSV`, the rows before the bad one are returned and the error is raised on reaching it. `ZSV.open` and `Parser.new` therefore succeed on a malformed file; reading from it raises. To act only on input that is valid to the end, read it whole first:
+
+```ruby
+rows = ZSV.read("data.csv", liberal_parsing: false)  # raises, or every row is valid
+rows.each { |row| ... }
+```
+
 - Detected: `Illegal quoting`, `Any value after quoted field isn't allowed`, `Unclosed quoted field` (`ZSV::MalformedCSVError`), and bytes invalid in the encoding (`ZSV::InvalidEncodingError`, `Invalid byte sequence in UTF-8 in line N.`).
-- The line number counts records as `CSV` does: a quoted field spanning several lines counts once. Records are told apart by `\n`, so for input using a lone `\r` as line ending the number is always 1.
-- The check is a separate pass over the whole input before parsing starts. The error is therefore raised by the call itself (`ZSV.foreach`, `ZSV.open`, `Parser.new`), before any row is yielded, where `CSV` raises when it reaches the bad row. A file is read twice; an IO is read to its end into memory.
-- It costs time: little for data without quotes, more for data full of quoted fields. `benchmark/parse_bench.rb` measures it.
-- The whole input is checked, including rows dropped by `skip_lines`.
+- The line number counts records as `CSV` does: a quoted field spanning several lines counts once.
+- When a line has both a quoting error and invalid bytes, `ZSV::InvalidEncodingError` is raised, as in `CSV`.
+- Rows dropped by `skip_lines` and fields left out by `columns` are checked too.
 
 ## Errors
 
 | Class | Raised when |
 |---|---|
-| `ZSV::Error` < `StandardError` | Base class; also raised when a parser is used from inside its own callbacks. |
+| `ZSV::Error` < `StandardError` | Base class; also raised when a parser is used from inside its own callbacks, and when `columns` names a header the data does not have. |
 | `ZSV::MalformedCSVError` < `ZSV::Error` | Malformed CSV with `liberal_parsing: false`; a row longer than `max_row_size` bytes or with more than `max_columns` fields. |
 | `ZSV::InvalidEncodingError` < `ZSV::Error` | Bytes invalid in the encoding, with `liberal_parsing: false`. |
 | `ArgumentError` | Unknown option, unsupported option value, non-read mode. |
@@ -273,16 +308,18 @@ ZSV matches `CSV` for the inputs and options in `spec/api/csv_compat_spec.rb`, e
 | Row and table classes | `CSV::Row`, `CSV::Table` | `Hash`, `Array` |
 | Strings | mutable | frozen |
 | Fields beyond the header row | all under the key `nil` | under their Integer column index |
+| Blank lines before the header row | the first one is the header row | skipped |
 | UTF-8 BOM | kept unless `encoding: "bom\|utf-8"` | always dropped |
 | Malformed quoting | raises unless `liberal_parsing: true` | lenient unless `liberal_parsing: false` |
-| When a malformed row raises | on reaching the row | before the first row |
 | Mixed line endings in one input | uses the first kind, rejects the others | each `\n`, `\r\n`, `\r` ends a row |
 | `col_sep` | any String | one ASCII character |
 | `quote_char` | any character, or `nil` | `"` only |
 | `row_sep` | any String | `\n`, `\r\n`, `\r`, auto-detected |
 | `skip_lines` | Regexp or String matcher | number of leading rows |
 | `encoding: "A:B"` | transcodes | rejected unless nothing is transcoded |
+| `col_sep` equal to the second byte of a character (Shift_JIS, Big5, GBK, GB18030) | not a separator | splits the character. See [encoding](#encoding) |
 | Row limits | none | `max_row_size`, `max_columns` |
+| Reading some of the columns | no option | `columns` |
 | `#headers` before the first read | `true` | `nil` |
 | `#shift` / `#each` on a closed parser | `IOError` | `nil` / no rows |
 | Converters, `strip`, `skip_blanks`, `nil_value`, ... | supported | `ArgumentError` |

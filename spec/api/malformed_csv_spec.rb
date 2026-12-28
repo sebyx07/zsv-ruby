@@ -1,6 +1,7 @@
 # frozen_string_literal: true
 
 require_relative 'csv_compat_helper'
+require 'stringio'
 
 RSpec.describe 'ZSV malformed CSV handling' do
   malformed = {
@@ -51,21 +52,102 @@ RSpec.describe 'ZSV malformed CSV handling' do
       expect(ZSV.parse(%(\xEF\xBB\xBF"a",b\n), liberal_parsing: false)).to eq([%w[a b]])
     end
 
-    it 'raises before any row is yielded, from every entry point' do
-      with_csv_file(%(a,b\n1,2\n3,x"y\n)) do |path|
-        yielded = []
-        message = 'Illegal quoting in line 3.'
+    # Every way to consume rows one at a time
+    def strict_sources(data, **options)
+      options = { liberal_parsing: false, **options }
+      with_csv_file(data) do |path|
+        yield 'String', ZSV.new(data, **options)
+        yield 'path', ZSV::Parser.from_path(path, **options)
+        yield 'IO', ZSV.new(StringIO.new(data), **options)
+        yield 'foreach', ZSV.foreach(path, **options)
+        yield 'parse_enum', ZSV.parse_enum(data, **options)
+        ZSV.open(path, **options) { |parser| yield 'open', parser }
+      end
+    end
 
-        expect { ZSV.foreach(path, liberal_parsing: false) { |row| yielded << row } }
-          .to raise_error(ZSV::MalformedCSVError, message)
-        expect(yielded).to be_empty
-        expect { ZSV.read(path, liberal_parsing: false) }.to raise_error(ZSV::MalformedCSVError, message)
-        expect { ZSV.open(path, liberal_parsing: false) }.to raise_error(ZSV::MalformedCSVError, message)
-        expect { ZSV.new(path, liberal_parsing: false) }.to raise_error(ZSV::MalformedCSVError, message)
-        expect { ZSV.new(File.read(path), liberal_parsing: false) }.to raise_error(ZSV::MalformedCSVError, message)
-        expect { File.open(path) { |file| ZSV.new(file, liberal_parsing: false) } }
-          .to raise_error(ZSV::MalformedCSVError, message)
-        expect { ZSV.foreach(path, liberal_parsing: false).to_a }.to raise_error(ZSV::MalformedCSVError, message)
+    it 'yields the rows before the malformed record, then raises, like CSV' do
+      malformed.each_value do |data|
+        rows, csv_error = csv_rows_then_error(data)
+
+        strict_sources(data) do |source, enum|
+          strict_rows, error = rows_then_error(enum)
+          expect([source, strict_rows, error&.message]).to eq([source, rows, csv_error.message])
+        end
+      end
+    end
+
+    it 'does not depend on where the input is cut into reads' do
+      [%(é,"b ""q""\r\nc"\r\n1,"x"y\r\n), %(a\n"é""é"\nü"\n), %(a,b\n"",""""\n1,"2), %(a\r\n"b"\r\n)].each do |data|
+        rows, csv_error = csv_rows_then_error(data)
+
+        (1..data.bytesize).each do |buffer_size|
+          strict_sources(data, buffer_size: buffer_size) do |source, enum|
+            strict_rows, error = rows_then_error(enum)
+            expect([buffer_size, source, strict_rows, error&.message])
+              .to eq([buffer_size, source, rows, csv_error&.message])
+          end
+        end
+      end
+    end
+
+    it 'raises from the methods that return all rows' do
+      with_csv_file(%(a,b\n1,2\n3,x"y\n)) do |path|
+        [-> { ZSV.read(path, liberal_parsing: false) },
+         -> { ZSV.parse(File.read(path), liberal_parsing: false) },
+         -> { ZSV.new(path, liberal_parsing: false).read }].each do |call|
+          expect(&call).to raise_error(ZSV::MalformedCSVError, 'Illegal quoting in line 3.')
+        end
+      end
+    end
+
+    it 'is closed after the error' do
+      parser = ZSV.new(%(a,b\n1,x"y\n2,3\n), liberal_parsing: false)
+
+      expect(parser.shift).to eq(%w[a b])
+      expect { parser.shift }.to raise_error(ZSV::MalformedCSVError)
+      expect(parser).to be_closed
+      expect(parser.shift).to be_nil
+    end
+
+    it 'counts records that end in a lone CR, like CSV' do
+      data = %(a,b\r1,2\r\r3,x"y\r)
+      rows, csv_error = csv_rows_then_error(data)
+      strict_rows, error = rows_then_error(ZSV.new(data, liberal_parsing: false))
+
+      expect([strict_rows, error.message]).to eq([rows, csv_error.message])
+    end
+
+    it 'reads an endless IO as the rows are consumed' do
+      record = %(a,"b"\n)
+      position = 0
+      io = Object.new
+      io.define_singleton_method(:read) do |size|
+        (record * ((size / record.size) + 2))[position % record.size, size].tap { position += size }
+      end
+      parser = ZSV.new(io, liberal_parsing: false)
+
+      expect(Array.new(3) { parser.shift }).to eq([%w[a b]] * 3)
+      parser.close
+    end
+
+    it 'does not read on once it has found the malformed line' do
+      chunks = ['a,b', "\n1,x\"y\n"]
+      io = Object.new
+      io.define_singleton_method(:read) { |_size| chunks.shift || raise(IOError, 'connection reset') }
+      rows, error = rows_then_error(ZSV.new(io, liberal_parsing: false))
+
+      expect([rows, error.message]).to eq([[%w[a b]], 'Illegal quoting in line 2.'])
+    end
+
+    it 'reads a path that can be read only once' do
+      Dir.mktmpdir('zsv-fifo') do |dir|
+        fifo = File.join(dir, 'fifo')
+        File.mkfifo(fifo)
+        writer = spawn(RbConfig.ruby, '-e', 'File.write(ARGV[0], %(a,"b"\\n1,2\\n))', fifo)
+
+        expect(ZSV.read(fifo, liberal_parsing: false)).to eq([%w[a b], %w[1 2]])
+      ensure
+        Process.wait(writer) if writer
       end
     end
 
@@ -77,6 +159,31 @@ RSpec.describe 'ZSV malformed CSV handling' do
         expect(error.message).to eq('Invalid byte sequence in UTF-8 in line 2.')
         expect(error.line_number).to eq(2)
       }
+    end
+
+    it 'reports an invalid byte before a quoting error on the same line, like CSV' do
+      { "a\nb\"c,\xFF\n1,2\n" => 'Invalid byte sequence in UTF-8 in line 2.',
+        "a\nb\"c,\xC3" => 'Invalid byte sequence in UTF-8 in line 2.',
+        "a\nb\"c\n\xFF\n" => 'Illegal quoting in line 2.' }.each do |data, message|
+        expect { CSV.parse(data.lines[1]) }.to raise_error(CSV::MalformedCSVError, message.sub('2.', '1.'))
+
+        (1..data.bytesize).each do |buffer_size|
+          rows, error = rows_then_error(ZSV.new(data, liberal_parsing: false, buffer_size: buffer_size))
+          expect([buffer_size, rows, error.message]).to eq([buffer_size, [['a']], message])
+        end
+      end
+    end
+
+    it 'yields the rows before an invalid byte' do
+      # CSV 3.3 checks a whole String or chunk at once and yields none of them; CSV 3.4 yields them
+      ["\n\xC3", "a,b\n\n\"\xFF\"\n1,2\n", "a\n\"b\"\nc,\xE6\x97"].each do |data|
+        valid = data.b[/\A.*\n(?=[^\n]*[\x80-\xFF])/mn].force_encoding('UTF-8')
+        _, csv_error = csv_rows_then_error(data)
+        rows, error = rows_then_error(ZSV.new(data, liberal_parsing: false))
+
+        expect([rows, error.class, error.message])
+          .to eq([csv_rows(valid), ZSV::InvalidEncodingError, csv_error.message])
+      end
     end
 
     it 'checks a file against the encoding option' do

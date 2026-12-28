@@ -21,6 +21,20 @@ RakeCompilerDock.set_ruby_cc_version('>= 3.3')
 
 GEMSPEC = Gem::Specification.load('zsv.gemspec')
 
+# One compiled artifact per checkout (lib/zsv/zsv.so, built through tmp/): two builds at once
+# corrupt each other, so a build holds an flock on ext/ until rake exits. bin/check holds the same
+# lock for its whole run and says so in ZSV_BUILD_LOCKED. Declared before the extension's own
+# tasks, so it runs before them.
+BUILD_LOCK = File.open(File.join(__dir__, 'ext'))
+task :build_lock do
+  next if ENV['ZSV_BUILD_LOCKED'] == '1' || BUILD_LOCK.flock(File::LOCK_EX | File::LOCK_NB)
+
+  puts 'Another build holds this checkout (one compiled artifact): waiting for it to finish.'
+  BUILD_LOCK.flock(File::LOCK_EX)
+end
+task compile: :build_lock
+task clean: :build_lock
+
 Rake::ExtensionTask.new('zsv', GEMSPEC) do |ext|
   ext.lib_dir = 'lib/zsv'
   ext.cross_compile = true
@@ -32,7 +46,7 @@ task default: %i[compile spec]
 task spec: :compile
 task test: :spec
 # Never package a vendored tree that does not match the pin (extconf.rb checks it for compile).
-task build: 'zsv:check'
+task build: %w[zsv:check package:modes]
 
 desc 'Run benchmarks'
 task bench: :compile do
@@ -48,12 +62,18 @@ task :clean do
 end
 
 namespace :gem do
+  desc 'Print the Ruby minors the precompiled gems carry a binary for'
+  task :native_rubies do
+    versions = ENV.fetch('RUBY_CC_VERSION').split(':')
+    puts versions.map { |version| Gem::Version.new(version) }.sort.map { |v| v.segments.first(2).join('.') }.join(' ')
+  end
+
   desc "Build precompiled gems into pkg/ for #{NATIVE_PLATFORMS.join(', ')} (needs docker)"
   task native: NATIVE_PLATFORMS.map { |platform| "gem:native:#{platform}" }
 
   NATIVE_PLATFORMS.each do |platform|
     desc "Build the precompiled #{platform} gem into pkg/ (needs docker)"
-    task "native:#{platform}" => 'zsv:check' do
+    task "native:#{platform}" => %w[zsv:check package:modes] do
       # The image's own Ruby, not the host's .ruby-version
       RakeCompilerDock.sh <<~SCRIPT, platform: platform
         export RBENV_VERSION="$(rbenv global)"

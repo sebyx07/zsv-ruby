@@ -12,6 +12,8 @@ bin/check                  # the gate: repo guards, RuboCop, clang-format, compi
 bin/check fast             # inner loop: lint on changed files, incremental compile, specs not tagged :slow
 bin/check files <path>...  # only the named files; never compiles
 bin/check asan             # the suite under AddressSanitizer + UBSan (Linux, gcc)
+bin/fuzz                   # random input and options, ZSV against CSV
+bin/bench <ref>            # benchmarks of this tree against another commit
 bin/console                # IRB with ZSV and CSV loaded
 bundle exec rake bench     # benchmarks against Ruby's CSV
 ```
@@ -22,7 +24,7 @@ Exit code 75 from any script means the environment is missing something, not tha
 
 | Path | What |
 |---|---|
-| `ext/zsv/*.c`, `*.h` | The C extension: `parser.c` (zsv's callbacks bridged to `shift` / `each`), `row.c` (cells to Ruby rows), `options.c`, `zsv_ext.c` (Ruby bindings, GC functions) |
+| `ext/zsv/*.c`, `*.h` | The C extension: `parser.c` (zsv's callbacks bridged to `shift` / `each`), `row.c` and `field_cache.c` (cells to Ruby rows), `strict.c` (the check behind `liberal_parsing: false`), `options.c`, `zsv_ext.c` (Ruby bindings, GC functions) |
 | `ext/zsv/extconf.rb` | Builds the vendored zsv into a static library and links it. Offline |
 | `ext/zsv/ZSV_UPSTREAM` | The pinned zsv release: version and tarball SHA-256 |
 | `ext/zsv/vendor/zsv/` | The vendored zsv source. Written by `rake zsv:vendor` only; never edited by hand |
@@ -37,8 +39,8 @@ Rules for agents and the full code map: [CLAUDE.md](CLAUDE.md) and [ext/CLAUDE.m
 
 1. Branch from `main`; keep the pull request focused on one change.
 2. Add or adjust specs for every behaviour change. A new or changed option needs a spec comparing against Ruby's `CSV` for the same input.
-3. C changes follow [ext/CLAUDE.md](ext/CLAUDE.md): every stored `VALUE` is marked, nothing allocates or raises on the free path, `zsv_finish` runs exactly once per parser, and resources are released when Ruby code raises. Run `bin/check asan`, and cover lifetime changes with a spec under `GC.stress`.
-4. A change to the hot path, or any speed claim, comes with `bundle exec rake bench` output from before and after, with the Ruby version and CPU.
+3. C changes follow [ext/CLAUDE.md](ext/CLAUDE.md): every stored `VALUE` is marked, nothing allocates or raises on the free path, `zsv_finish` runs at most once per parser, and resources are released when Ruby code raises. Run `bin/check asan`, and cover lifetime changes with a spec under `GC.stress`.
+4. A change to the hot path, or any speed claim, comes with the output of `bin/bench origin/main`, with the Ruby version and CPU.
 5. Do not edit `ext/zsv/vendor/`, `ext/zsv/ZSV_UPSTREAM` or `lib/zsv/version.rb` by hand. The pin and the vendored tree change only through `bundle exec rake "zsv:bump[X.Y.Z]"` in a pull request of its own; `version.rb` changes only in a release pull request ([RELEASE.md](RELEASE.md)). A parser bug inside zsv belongs [upstream](https://github.com/liquidaty/zsv/issues).
 6. Add a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) for user-visible changes.
 7. Update [README.md](README.md), `docs/` and [llms.txt](llms.txt) when methods, options or behaviour change.

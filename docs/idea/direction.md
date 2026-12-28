@@ -1,7 +1,7 @@
 # Direction
 
 > **Draft for the owner to correct.** Written on 2026-11-23 from `README.md`, `CHANGELOG.md`
-> (1.3.0, 1.4.3 and `## [Unreleased]`, which pull request #6 fills) and the merged pull requests
+> (1.3.0, 1.4.3 and 1.4.4) and the merged pull requests
 > (#3, #4, #5); nothing here was stated by the owner. Every line is a reading of what the project
 > already does, not a new goal. Edit it in place, then remove this note. Until then, agents treat
 > it as maintenance guidance only, and `scout.survey` stays at its default (`broken_only`) in
@@ -19,7 +19,7 @@ back to `csv`.
 
 Ranked as the merged and pending work ranks it; the order is a reading, not a decision:
 
-1. **It never crashes or corrupts the process it runs in.** Under `## [Unreleased]` → Fixed: the
+1. **It never crashes or corrupts the process it runs in.** Under 1.4.4 → Fixed: the
    `[BUG] Aborted` in `ZSV.parse`, exceptions no longer raised through zsv's frames, GC compaction
    support, no leak when options, `#read` or the block raise.
 2. **It never loses data silently.** Under Fixed: rows longer than the buffer or wider than 1024
@@ -29,14 +29,14 @@ Ranked as the merged and pending work ranks it; the order is a reading, not a de
    headers now match `CSV`; under Added: `parse_line`, `headers:` as a String, read modes, strict
    mode, IO sources.
 4. **It follows zsv.** The gem version is the zsv version: #4 (zsv 1.3.0 → 1.4.3) and the 1.4.4
-   upgrade under `## [Unreleased]` → Changed.
+   upgrade under 1.4.4 → Changed.
 5. **It installs anywhere, offline.** Under Security / Packaging: the zsv source is vendored and
    pinned by SHA-256, nothing is downloaded at install; under Added: precompiled gems; under
    Changed — breaking: source builds target the baseline CPU.
 6. **It keeps up with Ruby.** #3 (Ruby 4.0 in CI, automated releases) and #5 (Ruby 4.0.10 for a
    security advisory).
 7. **It is fast, and says so only with a run behind it.** The README's claim is "fast", with
-   numbers left to the Benchmarks workflow; the baseline-CPU entry under `## [Unreleased]` reports
+   numbers left to the Benchmarks workflow; the baseline-CPU entry under 1.4.4 reports
    a measured comparison instead of a figure.
 
 ## Out of bounds

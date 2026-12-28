@@ -11,7 +11,7 @@ How work is done here, and the check that enforces each rule. The rules themselv
 | C style, our C only | clang-format (`.clang-format`); CI always grades it |
 | No memory error or undefined behaviour in the suite | `bin/check asan`, CI's `sanitizers` job |
 | Stored objects survive GC and compaction; no leak on any exit path | GC-stress specs in `spec/`, agent `c-safety-reviewer`, the reviewer |
-| Rows equal Ruby's `CSV` for documented options | `spec/api/csv_compat_spec.rb` |
+| Rows and errors equal Ruby's `CSV` for documented options | `spec/api/csv_compat_spec.rb`, `bin/fuzz` |
 | Every supported Ruby, OS and architecture | CI's `test` matrix |
 | The gem installs offline and loads | CI's `package` job, `.github/scripts/gem-smoke.rb` |
 | The vendored zsv is exactly the pinned tarball | `rake zsv:check` (offline), `rake zsv:verify` (network) |
@@ -19,5 +19,6 @@ How work is done here, and the check that enforces each rule. The rules themselv
 | CI runs the same gate as `bin/check` | `bin/repo-guards` |
 | Agent-read files carry no HTML comment or invisible character; `CLAUDE.md` under its size cap | `bin/repo-guards` |
 | Workflows are valid; actions pinned to a commit SHA, narrow permissions | actionlint and zizmor in CI's `workflows` job |
-| No speed claim without a run behind it | the reviewer (`.dz/maintainer/reviewer.md`), `rake bench` |
+| No speed claim without a run behind it | the reviewer (`.dz/maintainer/reviewer.md`), `rake bench`, `bin/bench` |
+| No edit to the vendored zsv, no `git stash` / `git add -A` / worktree, no manual publish | deny rules in `.claude/settings.json` (Claude Code only) |
 | One concern per pull request; breaking changes ask the owner | the reviewer, `escalate` in `.dz/maintainer/maintainer.yml` |

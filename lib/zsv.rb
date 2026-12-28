@@ -2,15 +2,20 @@
 
 require_relative 'zsv/version'
 # Load the C extension: precompiled gems ship one per Ruby minor
-# (lib/zsv/3.4/zsv.so); source installs build lib/zsv/zsv.so.
+# (zsv/3.4/zsv); source installs build zsv/zsv. Both are looked up on the load
+# path, because RubyGems can install a built extension outside the gem's lib/.
+# Only a missing per-minor file means "source install": one that exists but
+# cannot be loaded (another libc, a missing symbol) raises its own error.
+precompiled = "zsv/#{RUBY_VERSION[/\A\d+\.\d+/]}/zsv"
 begin
-  require_relative "zsv/#{RUBY_VERSION[/\A\d+\.\d+/]}/zsv"
-rescue LoadError
-  require_relative 'zsv/zsv'
+  require precompiled
+rescue LoadError => e
+  raise unless e.path == precompiled
+
+  require 'zsv/zsv'
 end
 require_relative 'zsv/errors'
 require_relative 'zsv/options'
-require_relative 'zsv/strict_validator'
 require_relative 'zsv/input'
 
 # ZSV - SIMD-accelerated CSV parser
@@ -43,7 +48,8 @@ module ZSV
     # @param options [Hash] parser options, see docs/API_REFERENCE.md
     # @return [Array<Array<String>>, Array<Hash>] all rows
     # @raise [ArgumentError] for unknown or unsupported options
-    # @raise [MalformedCSVError] for malformed input with +liberal_parsing: false+
+    # @raise [MalformedCSVError] for a row over a limit, and for malformed input
+    #   with +liberal_parsing: false+
     def parse(string, **options)
       super(*Input.data(string, options))
     end
@@ -118,7 +124,7 @@ module ZSV
   end
   singleton_class.prepend(ModuleMethods)
 
-  # Ruby front of Parser.new.
+  # Ruby front of the Parser constructors.
   module ParserConstruction
     # @param source [String, #read, #to_path] CSV data, a path or an IO.
     #   A String holding a line ending is data; otherwise it is a path when
@@ -135,10 +141,7 @@ module ZSV
       elsif Input.path?(source)
         from_path(source, **options)
       elsif source.respond_to?(:read)
-        # Strict parsing has to see the whole input before the first row
-        return from_string(source.read.to_s, **options) if Options.strict?(options)
-
-        super(*Input.io(source, options))
+        from_io(source, **options)
       else
         raise TypeError, "expected CSV data, a path or an IO, got #{source.class}"
       end
@@ -161,23 +164,16 @@ module ZSV
     def from_path(path, **options)
       super(*Input.path(path, 'r', options))
     end
-  end
 
-  # Ruby front of the Parser instance methods defined by the C extension.
-  module ParserMethods
-    # Read all remaining rows.
-    #
-    # @return [Array<Array<String>>, Array<Hash>] remaining rows
-    def read
-      rows = []
-      each { |row| rows << row }
-      rows
+    private
+
+    # Create a parser over an IO, read as the rows are consumed.
+    def from_io(io, **options)
+      super(*Input.io(io, options))
     end
-    alias to_a read
   end
 
   class Parser
     singleton_class.prepend(ParserConstruction)
-    prepend ParserMethods
   end
 end

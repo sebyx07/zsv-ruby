@@ -6,9 +6,11 @@ This code is loaded into the user's process. A mistake is not an exception: it i
 
 | File | Owns |
 |---|---|
-| `zsv/zsv_ext.c` | `Init_zsv`: `ZSV`, `ZSV::Parser`, the error classes. The `rb_data_type_t` (`dmark`, `dfree`, `dsize`, `dcompact`), the alloc function, every `rb_zsv_*` method. Thin: it unwraps and delegates |
+| `zsv/zsv_ext.c` | `Init_zsv`: `ZSV`, `ZSV::Parser`, the error classes. The `rb_data_type_t` (`dmark`, `dfree`, `dsize`, `dcompact`), `zsv_parser_create` (the only way to make a parser: the class has no allocator), every `rb_zsv_*` method. Thin: it unwraps and delegates |
 | `zsv/parser.c`, `parser.h` | `zsv_ruby_parser_t` and the **callback → pull bridge**: zsv callbacks (row, read, errprintf), setup per source kind (file, String, IO), `shift`, `rewind`, close / release, mark / compact |
-| `zsv/row.c`, `row.h` | `zsv_row_builder_t`: copies cell bytes into Ruby Strings, builds the `Array` or `Hash` row, holds the header copy |
+| `zsv/row.c`, `row.h` | `zsv_row_builder_t`: the layout of a row (headers, `columns:`, repeated names), resolved once per pass, and the `Array` or `Hash` built from it |
+| `zsv/field_cache.c`, `field_cache.h` | Field Strings: a new one, or the one an equal short field already has. Direct-mapped, per parser, adaptive per column |
+| `zsv/strict.c`, `strict.h` | `liberal_parsing: false`: a byte-level check of each chunk on its way into zsv. No Ruby object, nothing that can raise |
 | `zsv/options.c`, `options.h`, `options_internal.h` | The options Hash → `zsv_ruby_options_t`. Validation that needs Ruby semantics lives in `lib/zsv/options.rb`; the C side still range-checks everything it converts |
 | `zsv/common.h` | Shared includes, class `VALUE` externs, error macros |
 | `zsv/extconf.rb`, `upstream.rb`, `ZSV_UPSTREAM` | The build: copies the vendored zsv to a private build dir, `./configure --minimal` + `make`, links `libzsv.a` statically. Offline. Owner-only |
@@ -19,6 +21,10 @@ This code is loaded into the user's process. A mistake is not an exception: it i
 zsv pushes: `zsv_parse_more()` reads one buffer and calls our row handler once per row. Ruby pulls: `shift` returns one row. So the row handler appends rows to `parser->row_buffer` (a Ruby Array), and `shift` returns from the buffer, calling `zsv_parse_more()` again only when it is empty. At end of input `zsv_finish()` flushes the final row (input with no trailing newline).
 
 Our Ruby-calling code therefore runs **underneath zsv's C frames**. That fact drives most rules below.
+
+One read is `buffer_size` bytes, much less than zsv's buffer, which has to hold a whole row: the rows of one read are alive together, and few of them stay in the CPU cache and die before the next GC. A read grows with the unfinished row, so a long row costs linear time.
+
+We use zsv's default ("compat") engine. Its fast engine (`scan_engine`) returns quoted cells raw, stops at input that is not RFC 4180, and speeds up only the scan, a small part of the time next to building Strings.
 
 ## Rules
 
@@ -33,17 +39,25 @@ Our Ruby-calling code therefore runs **underneath zsv's C frames**. That fact dr
 **Exceptions**
 
 6. **Never let an exception unwind through zsv.** Every callback zsv invokes (row handler, overflow handler, read callbacks) runs its Ruby-touching body under `rb_protect`, stores the state in `parser->exception_state`, and returns normally; later callbacks in the same chunk return early. After `zsv_parse_more()` returns, our code releases the parser and re-raises with `rb_jump_tag`. A bare `rb_raise` or an unprotected `rb_funcall` in a callback is a bug.
-7. Acquire OS resources last. Options are parsed and Ruby-side state allocated before `fopen`; the struct belongs to the Ruby object from `alloc` on (`TypedData_Make_Struct`), so a raise during `initialize` is cleaned up by `dfree`. New resource → released in the one release function, which must stay idempotent.
+7. Acquire OS resources last. Options are parsed and Ruby-side state allocated before `fopen`; the struct belongs to the Ruby object from the start (`TypedData_Make_Struct`), so a raise during construction is cleaned up by `dfree`. New resource → released in the one release function, which must stay idempotent.
 8. Between acquiring something no owner will free and releasing it, nothing may raise: `StringValue`, `NUM2*`, `rb_funcall`, `rb_yield`, allocation all can. Convert and validate first.
 9. `rb_yield` (in `each`) happens in our frames with the parser in a consistent state: the block may raise, `break`, or call `close` on the parser. The loop re-checks `closed` after every yield.
 
+**Errors in the data**
+
+A malformed record, a row over a limit and a `columns:` name missing from the header row are not raised where they are found. The row handler (or the driver) puts the exception into `parser->pending_error`; nothing more is parsed; `shift` returns the rows before it, then releases the parser and raises. So the rows a caller sees never depend on `buffer_size`. Exceptions from the caller's code (`#read`, a header's `#hash`) and read errors are not deferred: they take the `exception_state` / `file_error` path.
+
+The strict check cuts the input at the first error: zsv completes every record before the malformed one, `zsv_finish()` is not called, and the error's record number is `record_count + 1`.
+
 **zsv lifecycle**
 
-10. `zsv_finish()` runs **exactly once** per zsv parser: at EOF (`zsv_status_no_more_input`) inside the one function that drives `zsv_parse_more()`, never when a callback recorded an exception, never from close, free or rewind. `eof_reached` records it.
+10. `zsv_finish()` runs **exactly once** per zsv parser: at EOF (`zsv_status_no_more_input`) inside the one function that drives `zsv_parse_more()`, never when a callback recorded an exception or the strict check an error, never from close, free or rewind. `done` records it.
 11. `zsv_delete()` and `fclose()` each run exactly once, in release, which NULLs the pointers. Every public method checks `closed` first; rewind deletes and recreates the zsv parser and resets all per-pass state.
 12. `parser->parsing` is the reentrancy guard: set around the zsv call, checked by `shift`, `close` and `rewind`. A parser re-entered from its own callback (an IO source whose `#read` uses the parser) or from another thread raises `ZSV::Error` instead of corrupting zsv.
 13. Check every `enum zsv_status`. Anything but `ok` / `no_more_input` is a `ZSV::MalformedCSVError` carrying `zsv_parse_status_desc`.
-14. zsv writes warnings through `errprintf`: ours is silent and turns the ones that mean data loss (a row wider than `max_columns`, a row cut short because it filled the buffer) into errors. The buffer holds `max_row_size + 1` bytes and the row handler raises for a longer row (`zsv_row_length_raw_bytes`), so no row is returned incomplete. Do not use `overflow_row_handler`: zsv 1.4.4 passes it its scanner, not our `ctx`. Never let zsv print to the user's stderr, never drop data silently.
+14. zsv writes warnings through `errprintf`: ours is silent and turns the ones that mean data loss (a row wider than `max_columns`, a row cut short because it filled the buffer) into errors. The buffer holds `max_row_size` bytes and `ROW_END_ROOM`, and a longer row is an error, so no row is returned incomplete. Do not use `overflow_row_handler`: zsv 1.4.4 passes it its scanner, not our `ctx`. Never let zsv print to the user's stderr, never drop data silently.
+
+    **Workaround, zsv 1.4.4:** `zsv_finish()` returns a wrong last field for `a,"x ""y"""` without a final newline. `zsv_end_input()` therefore ends every last row with a newline, and the row builder drops that byte when the field turns out to be unclosed. When the pin moves past the upstream fix, delete `line_ending_added`, `drop_last_byte` and what uses them; the specs under "the last field of an input without a final newline" say whether zsv needs them.
 
 **Pointers and integers**
 

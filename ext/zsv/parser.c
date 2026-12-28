@@ -8,16 +8,24 @@
  * exception is re-raised once control is back in our code, after the parser
  * has been closed.
  *
+ * Errors in the data (a row over a limit, malformed CSV in strict mode) are
+ * not raised where they are found: the rows before them are already parsed but
+ * not returned yet. They wait in pending_error until row_buffer is drained, so
+ * the rows a caller sees do not depend on how the input was cut into chunks.
+ *
  * Row size: zsv holds a row in one buffer and, when a row fills it, warns
  * through errprintf and hands the row on cut short. The buffer is therefore
- * sized to hold any row of max_row_size bytes, the row handler raises for a
- * longer one, and the truncation warning raises too, so no row is ever
- * returned incomplete. zsv's overflow_row_handler is not used: zsv 1.4.4 calls
- * it with its own scanner as the context instead of ours. */
+ * sized to hold any row of max_row_size bytes, a longer one is an error, and
+ * so is the truncation warning: no row is ever returned incomplete. zsv's
+ * overflow_row_handler is not used: zsv 1.4.4 calls it with its own scanner as
+ * the context instead of ours. */
 #include "parser.h"
 #include <errno.h>
 #include <string.h>
 
+#define BYTE_ORDER_MARK "\xEF\xBB\xBF"
+
+static ID id_new;
 static ID id_read;
 static ID id_rewind;
 
@@ -29,29 +37,21 @@ void zsv_parser_init_struct(zsv_ruby_parser_t *parser)
     parser->source = Qnil;
     parser->row_buffer = Qnil;
     parser->headers = Qnil;
+    parser->pending_error = Qnil;
+    parser->closed = true; /* until zsv_parser_create_zsv() */
     zsv_options_init(&parser->options);
 }
 
 /* ---- GC support ---------------------------------------------------------- */
-
-/* The zsv buffer: the requested read size, but always room for a row of
- * max_row_size bytes plus the byte that ends it. zsv only cuts a row short
- * when the row alone fills the buffer. */
-static size_t zsv_parser_buffer_size(const zsv_ruby_options_t *options)
-{
-    size_t row_buffer = (size_t)options->max_row_size + 1;
-    if (row_buffer == 0) { /* 32-bit size_t and max_row_size == UINT_MAX */
-        row_buffer = SIZE_MAX;
-    }
-    return options->buffer_size > row_buffer ? options->buffer_size : row_buffer;
-}
 
 void zsv_parser_mark(zsv_ruby_parser_t *parser)
 {
     rb_gc_mark_movable(parser->source);
     rb_gc_mark_movable(parser->row_buffer);
     rb_gc_mark_movable(parser->headers);
+    rb_gc_mark_movable(parser->pending_error);
     rb_gc_mark_movable(parser->options.header_array);
+    rb_gc_mark_movable(parser->options.columns);
     if (parser->row_builder) {
         zsv_row_builder_mark(parser->row_builder);
     }
@@ -62,7 +62,9 @@ void zsv_parser_compact(zsv_ruby_parser_t *parser)
     parser->source = rb_gc_location(parser->source);
     parser->row_buffer = rb_gc_location(parser->row_buffer);
     parser->headers = rb_gc_location(parser->headers);
+    parser->pending_error = rb_gc_location(parser->pending_error);
     parser->options.header_array = rb_gc_location(parser->options.header_array);
+    parser->options.columns = rb_gc_location(parser->options.columns);
     if (parser->row_builder) {
         zsv_row_builder_compact(parser->row_builder);
     }
@@ -75,7 +77,7 @@ size_t zsv_parser_memsize(const zsv_ruby_parser_t *parser)
         size += zsv_row_builder_memsize(parser->row_builder);
     }
     if (parser->zsv) {
-        size += zsv_parser_buffer_size(&parser->options);
+        size += parser->zsv_buffer_size;
     }
     return size;
 }
@@ -95,21 +97,37 @@ static bool zsv_parser_blank_row(zsv_ruby_parser_t *parser, size_t cell_count)
     return cell.len == 0 && !(cell.quoted & ZSV_PARSER_QUOTE_CLOSED);
 }
 
-static void zsv_parser_build_row(zsv_ruby_parser_t *parser, size_t cell_count)
+/* Stop at an error in the data. A malformed record has a number: 1-based, as
+ * in CSV ("... in line N.") */
+static void zsv_parser_fail(zsv_ruby_parser_t *parser, VALUE klass, VALUE message, size_t record)
 {
-    zsv_row_builder_reset(parser->row_builder);
-    for (size_t i = 0; i < cell_count; i++) {
-        struct zsv_cell cell = zsv_get_cell(parser->zsv, i);
-        zsv_row_builder_add_cell(parser->row_builder, cell.str, cell.len);
+    parser->pending_error = rb_funcall(klass, id_new, 2, message, SIZET2NUM(record));
+}
+
+static void zsv_parser_fail_malformed(zsv_ruby_parser_t *parser, VALUE message)
+{
+    zsv_parser_fail(parser, eMalformedCSVError, message, parser->record_count);
+}
+
+/* The first row holds the headers: rows are Hashes from here on */
+static void zsv_parser_read_headers(zsv_ruby_parser_t *parser, size_t cell_count)
+{
+    parser->headers = zsv_row_builder_array(parser->row_builder, parser->zsv, cell_count);
+    parser->header_expected = false;
+
+    VALUE missing =
+        zsv_row_builder_set_layout(parser->row_builder, parser->headers, parser->options.columns);
+    if (missing != Qundef) {
+        parser->pending_error = rb_exc_new_str(
+            eZSVError, rb_sprintf("column %+" PRIsVALUE " not found in the header row", missing));
     }
 }
 
-/* Raise ZSV::MalformedCSVError for the current record; its #line_number is the
- * 1-based record, as in CSV ("... in line N.") */
-static void zsv_parser_raise_malformed(zsv_ruby_parser_t *parser, VALUE message)
+/* The bytes of the current row, without its line ending. zsv_finish() (done is
+ * set) reports the row it completes with bytes of its own. */
+static size_t zsv_parser_row_length(const zsv_ruby_parser_t *parser)
 {
-    VALUE args[2] = {message, SIZET2NUM(parser->record_count)};
-    rb_exc_raise(rb_class_new_instance(2, args, eMalformedCSVError));
+    return parser->done ? parser->last_row_length : zsv_row_length_raw_bytes(parser->zsv);
 }
 
 static VALUE zsv_row_handler_body(VALUE arg)
@@ -117,14 +135,15 @@ static VALUE zsv_row_handler_body(VALUE arg)
     zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)arg;
     parser->record_count++;
 
-    if (parser->row_truncated ||
-        zsv_row_length_raw_bytes(parser->zsv) > parser->options.max_row_size) {
-        zsv_parser_raise_malformed(parser, rb_sprintf("Row longer than max_row_size (%u bytes)",
-                                                      parser->options.max_row_size));
+    if (parser->row_truncated || zsv_parser_row_length(parser) > parser->options.max_row_size) {
+        zsv_parser_fail_malformed(parser, rb_sprintf("Row longer than max_row_size (%u bytes)",
+                                                     parser->options.max_row_size));
+        return Qnil;
     }
     if (parser->column_overflow) {
-        zsv_parser_raise_malformed(parser, rb_sprintf("Row with more than max_columns (%u) fields",
-                                                      parser->options.max_columns));
+        zsv_parser_fail_malformed(parser, rb_sprintf("Row with more than max_columns (%u) fields",
+                                                     parser->options.max_columns));
+        return Qnil;
     }
 
     /* Skip lines if configured */
@@ -134,34 +153,27 @@ static VALUE zsv_row_handler_body(VALUE arg)
     }
 
     size_t cell_count = zsv_cell_count(parser->zsv);
-    bool blank = zsv_parser_blank_row(parser, cell_count);
+    if (zsv_parser_blank_row(parser, cell_count)) {
+        cell_count = 0;
+    }
 
-    /* Header row - only if headers: true and no custom headers provided.
-     * Blank lines before it are skipped. */
-    if (parser->options.headers && !parser->header_row_processed) {
-        if (blank) {
-            return Qnil;
+    if (parser->header_expected) {
+        if (cell_count > 0) { /* blank lines before the header row are skipped */
+            zsv_parser_read_headers(parser, cell_count);
         }
-        zsv_parser_build_row(parser, cell_count);
-        parser->headers = zsv_row_builder_to_array(parser->row_builder);
-        zsv_row_builder_set_headers(parser->row_builder, parser->headers);
-        parser->header_row_processed = true;
         return Qnil;
     }
 
-    zsv_parser_build_row(parser, blank ? 0 : cell_count);
-
-    VALUE row = NIL_P(parser->headers) ? zsv_row_builder_to_array(parser->row_builder)
-                                       : zsv_row_builder_to_hash(parser->row_builder);
-    rb_ary_push(parser->row_buffer, row);
+    rb_ary_push(parser->row_buffer,
+                zsv_row_builder_row(parser->row_builder, parser->zsv, cell_count));
     return Qnil;
 }
 
 static void zsv_row_handler(void *ctx)
 {
     zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
-    if (parser->exception_state) {
-        return; /* an earlier callback raised; drop the rest of this chunk */
+    if (parser->exception_state || !NIL_P(parser->pending_error)) {
+        return; /* an earlier row ended the parse; drop the rest of this chunk */
     }
     rb_protect(zsv_row_handler_body, (VALUE)parser, &parser->exception_state);
 }
@@ -180,34 +192,28 @@ static int zsv_errprintf(void *ctx, const char *format, ...)
     return 0;
 }
 
-static size_t zsv_file_read(void *buffer, size_t size, size_t count, void *ctx)
+/* ---- sources ---------------------------------------------------------------- */
+
+static size_t zsv_file_read(zsv_ruby_parser_t *parser, char *buffer, size_t size)
 {
-    zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
     errno = 0;
-    size_t result = fread(buffer, size, count, parser->file);
+    size_t length = fread(buffer, 1, size, parser->file);
     if (ferror(parser->file) && !parser->file_error) {
         parser->file_error = errno ? errno : EIO;
     }
-    return result;
+    return length;
 }
 
-static size_t zsv_string_read(void *buffer, size_t size, size_t count, void *ctx)
+static size_t zsv_string_read(zsv_ruby_parser_t *parser, char *buffer, size_t size)
 {
-    zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
-    if (size == 0) {
-        return 0;
-    }
-
     /* The source is frozen, so its length cannot change between reads. The
      * pointer is re-read on every call because GC compaction may move it. */
-    size_t length = RSTRING_LEN(parser->source);
-    size_t available = length - parser->source_offset;
-    size_t copied = available < size * count ? available : size * count;
-    copied -= copied % size;
+    size_t available = (size_t)RSTRING_LEN(parser->source) - parser->source_offset;
+    size_t length = available < size ? available : size;
 
-    memcpy(buffer, RSTRING_PTR(parser->source) + parser->source_offset, copied);
-    parser->source_offset += copied;
-    return copied / size;
+    memcpy(buffer, RSTRING_PTR(parser->source) + parser->source_offset, length);
+    parser->source_offset += length;
+    return length;
 }
 
 typedef struct {
@@ -231,26 +237,180 @@ static VALUE zsv_io_read_chunk(VALUE arg)
     return chunk;
 }
 
-static size_t zsv_io_read(void *buffer, size_t size, size_t count, void *ctx)
+static size_t zsv_io_read(zsv_ruby_parser_t *parser, char *buffer, size_t size)
 {
-    zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
-    if (parser->exception_state || size == 0 || count == 0) {
-        return 0;
-    }
-
-    zsv_io_read_args_t args = {parser, size * count};
+    zsv_io_read_args_t args = {parser, size};
     VALUE chunk = rb_protect(zsv_io_read_chunk, (VALUE)&args, &parser->exception_state);
     if (parser->exception_state || NIL_P(chunk)) {
         return 0; /* zsv sees EOF; the driver re-raises the exception */
     }
 
-    size_t length = RSTRING_LEN(chunk);
+    size_t length = (size_t)RSTRING_LEN(chunk);
     memcpy(buffer, RSTRING_PTR(chunk), length);
     RB_GC_GUARD(chunk);
-    return length / size;
+    return length;
+}
+
+static size_t zsv_source_read(zsv_ruby_parser_t *parser, char *buffer, size_t size)
+{
+    switch (parser->source_kind) {
+        case ZSV_SOURCE_FILE:
+            return zsv_file_read(parser, buffer, size);
+        case ZSV_SOURCE_STRING:
+            return zsv_string_read(parser, buffer, size);
+        case ZSV_SOURCE_IO:
+            return zsv_io_read(parser, buffer, size);
+    }
+    return 0;
+}
+
+/* How much to read when zsv has room for space bytes. zsv asks for all the free
+ * space in its buffer and gets buffer_size bytes at most, so that few rows are
+ * alive at once. It gets more when the row it is in the middle of is longer
+ * than that: zsv moves this row to the front of the buffer before every read,
+ * and reading as much again each time keeps the cost of a long row linear. */
+static size_t zsv_parser_read_size(const zsv_ruby_parser_t *parser, size_t space)
+{
+    size_t unfinished_row = parser->zsv_buffer_size - space;
+    size_t size = parser->options.buffer_size;
+    if (size < unfinished_row) {
+        size = unfinished_row;
+    }
+    return size < space ? size : space;
+}
+
+/* The first read. zsv asks for three bytes to look for a byte order mark, and
+ * takes fewer for an input without one: collect them all, whatever pieces an
+ * IO returns. Every later read returns what the source has. */
+static size_t zsv_read_start(zsv_ruby_parser_t *parser, char *buffer, size_t size)
+{
+    size_t length = 0;
+    size_t piece;
+    do {
+        piece = zsv_source_read(parser, buffer + length, size - length);
+        length += piece;
+    } while (piece > 0 && length < size);
+    return length;
+}
+
+/* Run the strict check on the bytes just read; returns how many zsv may see.
+ * After an error that is none, but the malformed line is read on when the
+ * check asks for it. */
+static size_t zsv_strict_filter(zsv_ruby_parser_t *parser, char *buffer, size_t length, size_t size)
+{
+    size_t accepted = zsv_strict_check(&parser->strict, buffer, length);
+    while (accepted == 0 && length > 0 && zsv_strict_wants_more(&parser->strict)) {
+        length = zsv_source_read(parser, buffer, size);
+        zsv_strict_check(&parser->strict, buffer, length);
+    }
+    if (length == 0) {
+        zsv_strict_finish(&parser->strict);
+    }
+    return accepted;
+}
+
+static bool zsv_ends_line(char byte)
+{
+    return byte == '\n' || byte == '\r';
+}
+
+/* The end of the input. zsv 1.4.4 returns a wrong last field when it is quoted,
+ * holds an escaped quote and no line ending follows it (a,"x ""y"""): its
+ * zsv_finish() takes the closing quote for data. So the last row always gets a
+ * line ending. Either that ends the row, as in any other input, or the input
+ * ends inside a quoted field: only then does zsv_finish() still find a row, and
+ * the byte added here is the last one of its last field, where the row builder
+ * drops it. */
+static size_t zsv_end_input(zsv_ruby_parser_t *parser, char *buffer, size_t unfinished_row)
+{
+    bool intact = !parser->exception_state && !parser->file_error && !parser->strict.error;
+    if (!parser->input_ended && intact && !zsv_ends_line(parser->last_byte)) {
+        parser->input_ended = true;
+        parser->line_ending_added = true;
+        buffer[0] = '\n';
+        return 1;
+    }
+
+    /* zsv has now scanned everything: what it still holds is the last row */
+    parser->input_ended = true;
+    parser->last_row_length = unfinished_row;
+    if (parser->line_ending_added && unfinished_row > 0) {
+        parser->last_row_length--;
+    }
+    return 0;
+}
+
+/* zsv's read callback, for every source */
+static size_t zsv_read_handler(void *data, size_t size, size_t count, void *ctx)
+{
+    zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
+    char *buffer = data;
+    size_t space = size * count;
+    size_t unfinished_row = parser->zsv_buffer_size - space;
+    if (parser->exception_state || space == 0) {
+        return 0;
+    }
+    if (parser->input_ended || (parser->strict.error && !zsv_strict_wants_more(&parser->strict))) {
+        return zsv_end_input(parser, buffer, unfinished_row);
+    }
+
+    size_t length;
+    size_t wanted = zsv_parser_read_size(parser, space);
+    if (parser->started) {
+        length = zsv_source_read(parser, buffer, wanted);
+    } else {
+        parser->started = true;
+        length = zsv_read_start(parser, buffer, wanted);
+        if (length == strlen(BYTE_ORDER_MARK) && !memcmp(buffer, BYTE_ORDER_MARK, length)) {
+            return length; /* zsv drops it: the input starts after it */
+        }
+    }
+
+    if (parser->options.strict) {
+        length = zsv_strict_filter(parser, buffer, length, wanted);
+    }
+    if (length == 0) {
+        return zsv_end_input(parser, buffer, unfinished_row);
+    }
+    parser->last_byte = buffer[length - 1];
+    return length;
 }
 
 /* ---- setup ------------------------------------------------------------------ */
+
+/* Bytes zsv's buffer has room for after a row: the line ending, which can be
+ * the one of zsv_end_input(), and the quote zsv_finish() closes an unclosed
+ * field with. zsv cuts a row short when the row alone fills the buffer. */
+#define ROW_END_ROOM 2
+
+/* zsv's buffer holds a row of max_row_size bytes, and one read. A String source
+ * never needs more than its own length. */
+static size_t zsv_parser_buffer_size(const zsv_ruby_parser_t *parser)
+{
+    size_t size = (size_t)parser->options.max_row_size + ROW_END_ROOM;
+    if (size < ROW_END_ROOM) { /* 32-bit size_t and max_row_size near UINT_MAX */
+        size = SIZE_MAX;
+    }
+    if (size < parser->options.buffer_size) {
+        size = parser->options.buffer_size;
+    }
+    if (parser->source_kind == ZSV_SOURCE_STRING) {
+        size_t whole_input = (size_t)RSTRING_LEN(parser->source) + ROW_END_ROOM;
+        size = size < whole_input ? size : whole_input;
+    }
+    return size;
+}
+
+/* The cells zsv allocates for a row: a String has no more fields than bytes */
+static unsigned zsv_parser_max_columns(const zsv_ruby_parser_t *parser)
+{
+    unsigned max_columns = parser->options.max_columns;
+    if (parser->source_kind == ZSV_SOURCE_STRING &&
+        (size_t)RSTRING_LEN(parser->source) < max_columns) {
+        max_columns = (unsigned)RSTRING_LEN(parser->source) + 1;
+    }
+    return max_columns;
+}
 
 static void zsv_parser_create_zsv(zsv_ruby_parser_t *parser)
 {
@@ -258,40 +418,37 @@ static void zsv_parser_create_zsv(zsv_ruby_parser_t *parser)
     memset(&zopts, 0, sizeof(zopts));
 
     zopts.delimiter = parser->options.delimiter;
-    zopts.buffsize = zsv_parser_buffer_size(&parser->options);
+    zopts.buffsize = zsv_parser_buffer_size(parser);
     /* zsv only uses max_row_size to grow buffsize to twice its value: pass
      * half the buffer so zsv keeps ours (and its unsigned doubling cannot
      * wrap); the row limit itself is enforced by zsv_row_handler_body */
     zopts.max_row_size =
         (unsigned)(zopts.buffsize / 2 < UINT_MAX / 2 ? zopts.buffsize / 2 : UINT_MAX / 2);
-    zopts.max_columns = parser->options.max_columns;
+    zopts.max_columns = zsv_parser_max_columns(parser);
     zopts.keep_empty_header_rows = 1; /* we handle blank lines ourselves */
     zopts.row_handler = zsv_row_handler;
     zopts.ctx = parser;
     zopts.errprintf = zsv_errprintf;
     zopts.errf = parser;
-
-    switch (parser->source_kind) {
-        case ZSV_SOURCE_FILE:
-            zopts.read = zsv_file_read;
-            zopts.stream = parser;
-            break;
-        case ZSV_SOURCE_STRING:
-            zopts.read = zsv_string_read;
-            zopts.stream = parser;
-            break;
-        case ZSV_SOURCE_IO:
-            zopts.read = zsv_io_read;
-            zopts.stream = parser;
-            break;
-        case ZSV_SOURCE_NONE:
-            rb_raise(eZSVError, "parser has no input source");
-    }
+    zopts.read = zsv_read_handler;
+    zopts.stream = parser;
 
     parser->zsv = zsv_new(&zopts);
-    if (!parser->zsv) {
-        parser->closed = true;
+    parser->closed = parser->zsv == NULL;
+    if (parser->closed) {
         rb_raise(rb_eNoMemError, "failed to create zsv parser");
+    }
+    parser->zsv_buffer_size = zopts.buffsize; /* zsv raises it to its minimum */
+}
+
+/* Fix the shape of the rows, unless the header row that decides it is still to
+ * be read (zsv_parser_read_headers) */
+static void zsv_parser_set_layout(zsv_ruby_parser_t *parser)
+{
+    VALUE columns = parser->header_expected ? Qnil : parser->options.columns;
+    VALUE missing = zsv_row_builder_set_layout(parser->row_builder, parser->headers, columns);
+    if (missing != Qundef) {
+        rb_raise(rb_eArgError, "column %+" PRIsVALUE " is not one of the headers", missing);
     }
 }
 
@@ -299,34 +456,30 @@ static void zsv_parser_reset_state(zsv_ruby_parser_t *parser)
 {
     parser->record_count = 0;
     parser->lines_skipped = 0;
-    parser->eof_reached = false;
+    parser->started = false;
+    parser->input_ended = false;
+    parser->line_ending_added = false;
+    parser->last_byte = '\n';
+    parser->row_builder->drop_last_byte = false;
+    parser->done = false;
     parser->column_overflow = false;
     parser->row_truncated = false;
     parser->file_error = 0;
     parser->exception_state = 0;
+    parser->pending_error = Qnil;
+    zsv_strict_reset(&parser->strict, parser->options.encoding, parser->options.delimiter);
     parser->row_buffer = rb_ary_new();
 
-    /* Custom headers skip the first row; otherwise it is read as the header */
-    if (!NIL_P(parser->options.header_array)) {
-        parser->headers = parser->options.header_array;
-        parser->header_row_processed = true;
-    } else {
-        parser->headers = Qnil;
-        parser->header_row_processed = false;
-    }
-    zsv_row_builder_set_headers(parser->row_builder, parser->headers);
+    /* Given headers are the column names; otherwise the first row has them */
+    parser->headers = parser->options.header_array;
+    parser->header_expected = parser->options.headers && NIL_P(parser->headers);
+    zsv_parser_set_layout(parser);
 }
 
 /* Parse options and allocate Ruby-side state. Runs before any OS resource is
  * acquired so an invalid option cannot leak a FILE*. */
 static void zsv_parser_setup(zsv_ruby_parser_t *parser, VALUE opts_hash)
 {
-    /* row_builder is set once setup has run, even when the open that follows
-     * failed: a second initialize would otherwise leak the first builder */
-    if (parser->source_kind != ZSV_SOURCE_NONE || parser->row_builder) {
-        rb_raise(rb_eRuntimeError, "ZSV::Parser is already initialized");
-    }
-
     zsv_options_parse(opts_hash, &parser->options);
     parser->row_builder = zsv_row_builder_new(parser->options.encoding);
     zsv_parser_reset_state(parser);
@@ -414,67 +567,120 @@ void zsv_parser_close(zsv_ruby_parser_t *parser)
 
 /* ---- parsing ------------------------------------------------------------------ */
 
-/* Feed zsv one buffer of input; at EOF flush the final row with zsv_finish(),
- * exactly once. Ruby code only runs under rb_protect() in here. */
-static enum zsv_status zsv_parser_parse_chunk(zsv_ruby_parser_t *parser)
+static const char *zsv_strict_message(zsv_strict_error_t error)
+{
+    switch (error) {
+        case ZSV_STRICT_ILLEGAL_QUOTING:
+            return "Illegal quoting";
+        case ZSV_STRICT_TEXT_AFTER_QUOTE:
+            return "Any value after quoted field isn't allowed";
+        case ZSV_STRICT_UNCLOSED_QUOTE:
+            return "Unclosed quoted field";
+        case ZSV_STRICT_INVALID_ENCODING:
+            return "Invalid byte sequence in";
+        case ZSV_STRICT_OK:
+            break;
+    }
+    return "";
+}
+
+/* The strict check cut the input inside a record: zsv has completed all those
+ * before it, and the unfinished one is the malformed one */
+static void zsv_parser_fail_strict(zsv_ruby_parser_t *parser, zsv_strict_error_t error)
+{
+    bool encoding = error == ZSV_STRICT_INVALID_ENCODING;
+    VALUE message = rb_str_new_cstr(zsv_strict_message(error));
+    if (encoding) {
+        rb_str_catf(message, " %s", rb_enc_name(parser->options.encoding));
+    }
+    zsv_parser_fail(parser, encoding ? eInvalidEncodingError : eMalformedCSVError, message,
+                    parser->record_count + 1);
+}
+
+/* Feed zsv one buffer of input; at the end of the input flush the final row
+ * with zsv_finish(), exactly once, unless that row is malformed. Ruby code only
+ * runs under rb_protect() while zsv does. */
+static void zsv_parser_parse_chunk(zsv_ruby_parser_t *parser)
 {
     parser->parsing = true;
     enum zsv_status status = zsv_parse_more(parser->zsv);
-    if (parser->file_error && !parser->exception_state) {
-        int error = parser->file_error;
-        parser->parsing = false;
-        zsv_parser_release(parser);
-        rb_syserr_fail(error, "reading CSV file");
-    }
-    if (status == zsv_status_no_more_input && !parser->exception_state) {
-        enum zsv_status finish_status = zsv_finish(parser->zsv);
-        parser->eof_reached = true;
-        if (finish_status != zsv_status_ok) {
-            status = finish_status;
-        }
+    if (status == zsv_status_no_more_input && !parser->exception_state && !parser->file_error) {
+        parser->done = true;
+        parser->row_builder->drop_last_byte = parser->line_ending_added;
+        status = parser->strict.error ? zsv_status_ok : zsv_finish(parser->zsv);
     }
     parser->parsing = false;
-    return status;
-}
 
-static void zsv_parser_raise_on_error(zsv_ruby_parser_t *parser, enum zsv_status status)
-{
     if (parser->exception_state) {
         int state = parser->exception_state;
         zsv_parser_release(parser);
         rb_jump_tag(state);
     }
-
-    if (status != zsv_status_ok && status != zsv_status_no_more_input) {
+    if (parser->file_error) {
+        int error = parser->file_error;
         zsv_parser_release(parser);
-        rb_raise(eMalformedCSVError, "CSV parsing error: %s", zsv_parse_status_desc(status));
+        rb_syserr_fail(error, "reading CSV file");
+    }
+
+    if (!NIL_P(parser->pending_error)) {
+        parser->done = true;
+    } else if (parser->done && parser->strict.error) {
+        zsv_parser_fail_strict(parser, parser->strict.error);
+    } else if (status != zsv_status_ok) {
+        parser->done = true;
+        parser->pending_error = rb_exc_new_str(
+            eMalformedCSVError, rb_sprintf("CSV parsing error: %s", zsv_parse_status_desc(status)));
     }
 }
 
-static void zsv_parser_fill(zsv_ruby_parser_t *parser)
+static void zsv_parser_raise_pending_error(zsv_ruby_parser_t *parser)
 {
-    /* A chunk can end without completing a row (long rows, skipped or header
-     * rows, no trailing newline), so keep going until a row or EOF */
-    while (!parser->closed && !parser->eof_reached && RARRAY_LEN(parser->row_buffer) == 0) {
-        enum zsv_status status = zsv_parser_parse_chunk(parser);
-        zsv_parser_raise_on_error(parser, status);
-        rb_thread_check_ints(); /* outside zsv: safe to raise Interrupt here */
+    if (!NIL_P(parser->pending_error)) {
+        VALUE error = parser->pending_error;
+        parser->pending_error = Qnil;
+        zsv_parser_release(parser);
+        rb_exc_raise(error);
     }
 }
 
 VALUE zsv_parser_shift(zsv_ruby_parser_t *parser)
 {
     zsv_parser_ensure_not_parsing(parser);
+
+    /* A chunk can end without completing a row (long rows, skipped or header
+     * rows, no trailing newline), so keep going until a row or the end */
+    while (!parser->closed && RARRAY_LEN(parser->row_buffer) == 0 && !parser->done) {
+        zsv_parser_parse_chunk(parser);
+        rb_thread_check_ints(); /* outside zsv: safe to raise Interrupt here */
+    }
+
     if (parser->closed) {
         return Qnil;
     }
-
-    zsv_parser_fill(parser);
-
-    if (!parser->closed && RARRAY_LEN(parser->row_buffer) > 0) {
+    if (RARRAY_LEN(parser->row_buffer) > 0) {
         return rb_ary_shift(parser->row_buffer);
     }
+    zsv_parser_raise_pending_error(parser);
     return Qnil;
+}
+
+VALUE zsv_parser_read_all(zsv_ruby_parser_t *parser)
+{
+    zsv_parser_ensure_not_parsing(parser);
+
+    while (!parser->closed && !parser->done) {
+        zsv_parser_parse_chunk(parser);
+        rb_thread_check_ints();
+    }
+
+    if (parser->closed) {
+        return rb_ary_new();
+    }
+    zsv_parser_raise_pending_error(parser);
+
+    VALUE rows = parser->row_buffer;
+    parser->row_buffer = rb_ary_new();
+    return rows;
 }
 
 static VALUE zsv_parser_rewind_body(VALUE arg)
@@ -492,8 +698,6 @@ static VALUE zsv_parser_rewind_body(VALUE arg)
         case ZSV_SOURCE_IO:
             rb_funcall(parser->source, id_rewind, 0);
             break;
-        case ZSV_SOURCE_NONE:
-            rb_raise(eZSVError, "parser has no input source");
     }
 
     zsv_parser_reset_state(parser);
@@ -532,6 +736,7 @@ bool zsv_parser_closed(zsv_ruby_parser_t *parser)
 
 void Init_zsv_parser(void)
 {
+    id_new = rb_intern("new");
     id_read = rb_intern("read");
     id_rewind = rb_intern("rewind");
 }

@@ -280,12 +280,63 @@ RSpec.describe 'ZSV options' do
       expect(rows.last).to eq(%w[299999 v299999])
     end
 
+    it 'returns every row before the one that is too long or too wide, whatever the buffer size' do
+      before = Array.new(500) { |i| [i.to_s, 'x'] }
+      lines = before.map { |row| "#{row.join(',')}\n" }.join
+      errors = { "#{lines}#{'y' * 5000},1\n1,2\n" => /longer than max_row_size .* in line 501/,
+                 "#{lines}1,2,3\n1,2\n" => /more than max_columns .* in line 501/ }
+
+      errors.each do |data, message|
+        [1, 64, 4096, 300_000].each do |buffer_size|
+          rows, error = rows_then_error(ZSV.new(data, max_row_size: 4096, max_columns: 2, buffer_size: buffer_size))
+          expect([buffer_size, rows]).to eq([buffer_size, before])
+          expect(error.message).to match(message)
+        end
+      end
+    end
+
+    it 'counts only the last row when it is unclosed and the input is a few bytes long' do
+      { "a\n\"" => 1, "\n\"b" => 2, "\n\n\"" => 1, "\"b\n" => 3, "a\n\"b\n" => 3 }.each do |data, last_row_size|
+        expected = ZSV.parse(data)
+
+        each_source(data, max_row_size: last_row_size) do |source, parse|
+          expect([data, source, parse.call]).to eq([data, source, expected])
+        end
+      end
+    end
+
+    it 'counts the bytes of an unclosed row at the end of the input' do
+      each_source("a\n\"bcd", max_row_size: 4) do |source, parse|
+        expect([source, parse.call]).to eq([source, [['a'], ['bcd']]])
+      end
+      expect_too_long("a\n\"bcd", 2, max_row_size: 3)
+    end
+
     it 'leaves no parser state behind when the error is raised under GC pressure', :slow do
-      data = "a,b\n#{'x' * 64}\n"
-      GC.stress = true
-      3.times { expect_too_long(data, 2, max_row_size: 16) }
-    ensure
-      GC.stress = false
+      output = run_in_child(<<~RUBY)
+        require 'stringio'
+        require 'tmpdir'
+        data = "a,b\n#{'x' * 64}\n"
+        Dir.mktmpdir do |dir|
+          path = File.join(dir, 'test.csv')
+          File.write(path, data)
+          sources = [-> { ZSV.read(path, max_row_size: 16) }, -> { ZSV.parse(data, max_row_size: 16) },
+                     -> { ZSV.new(StringIO.new(data), max_row_size: 16).read },
+                     -> { ZSV.foreach(path, max_row_size: 16).to_a }]
+          GC.stress = true
+          lines = Array.new(3) do
+            sources.map do |parse|
+              parse.call
+            rescue ZSV::MalformedCSVError => e
+              e.line_number
+            end
+          end
+          GC.stress = false
+          p lines
+        end
+      RUBY
+
+      expect(output).to eq("#{Array.new(3) { [2] * 4 }}\n")
     end
   end
 

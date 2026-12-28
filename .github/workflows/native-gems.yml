@@ -7,8 +7,9 @@ name: Native gems
 #
 # release.yml calls this (workflow_call) and pushes the uploaded gem-* artifacts;
 # canary.yml calls it monthly so a broken cross-build shows up before a release.
-# The platform list is read from the Rakefile (NATIVE_PLATFORMS), never repeated
-# here; only the runner used to smoke-test each platform is mapped below.
+# Platforms (NATIVE_PLATFORMS) and Ruby minors (what rake-compiler-dock builds for) are read
+# from the Rakefile, never repeated here, and each build fails unless its gem carries exactly
+# the minors that get smoke-tested. Only the runner of each platform is mapped below.
 on:
   workflow_call:
   workflow_dispatch:
@@ -18,6 +19,8 @@ permissions:
 
 env:
   CI: '1'
+  # What gets published is built with the gems of the committed Gemfile.lock, checksums verified.
+  BUNDLE_FROZEN: 'true'
 
 jobs:
   plan:
@@ -26,13 +29,14 @@ jobs:
     timeout-minutes: 10
     outputs:
       platforms: ${{ steps.plan.outputs.platforms }}
+      rubies: ${{ steps.plan.outputs.rubies }}
       smoke: ${{ steps.plan.outputs.smoke }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       # No dependency cache anywhere in this workflow: its gems get published.
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
       - run: bundle install --jobs 4
@@ -43,8 +47,8 @@ jobs:
             echo "::error::The Rakefile defines no gem:native:<platform> tasks (NATIVE_PLATFORMS)."
             exit 1
           fi
-          # Supported Rubies: the minors the fat gems carry binaries for.
-          rubies=('3.3' '3.4' '4.0')
+          # The minors the fat gems carry binaries for, oldest first, separated by spaces.
+          rubies=$(bundle exec rake gem:native_rubies)
           smoke=()
           for p in "${platforms[@]}"; do
             case "$p" in
@@ -58,15 +62,16 @@ jobs:
                 echo "::error::No smoke-test runner for platform $p: add it to the case in .github/workflows/native-gems.yml (plan job)."
                 exit 1 ;;
             esac
-            for r in "${rubies[@]}"; do
+            for r in $rubies; do
               smoke+=("$(jq -cn --arg p "$p" --arg runner "$runner" --arg image "$image" --arg ruby "$r" \
                 '{platform: $p, runner: $runner, image: $image, ruby: $ruby}')")
             done
           done
           platforms_json=$(printf '%s\n' "${platforms[@]}" | jq -cR . | jq -cs .)
           smoke_json=$(printf '%s\n' "${smoke[@]}" | jq -cs '{include: .}')
-          echo "platforms: $platforms_json"
+          echo "platforms: $platforms_json, Ruby minors: $rubies"
           {
+            echo "rubies=$rubies"
             echo "platforms=$platforms_json"
             echo "smoke=$smoke_json"
           } >> "$GITHUB_OUTPUT"
@@ -79,7 +84,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
       - run: bundle install --jobs 4
@@ -109,17 +114,23 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
       - run: bundle install --jobs 4
       - name: Cross-compile the precompiled gem (rake-compiler-dock)
         env:
           PLATFORM: ${{ matrix.platform }}
+          RUBIES: ${{ needs.plan.outputs.rubies }}
         run: |
           bundle exec rake "gem:native:$PLATFORM"
           ls -l pkg
-          test -n "$(ls pkg/zsv-*-"$PLATFORM".gem)"
+          built=$(gem specification pkg/zsv-*-"$PLATFORM".gem files --yaml |
+            sed -nE 's,^- lib/zsv/([0-9]+\.[0-9]+)/zsv\..*,\1,p' | sort -V | xargs)
+          if [ "$built" != "$RUBIES" ]; then
+            echo "::error::The $PLATFORM gem has binaries for Ruby '$built'; the smoke tests cover '$RUBIES'."
+            exit 1
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: gem-${{ matrix.platform }}
@@ -145,7 +156,7 @@ jobs:
           name: gem-${{ matrix.platform }}
           path: gems
       - if: matrix.image == ''
-        uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+        uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler: none

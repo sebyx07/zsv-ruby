@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Is this checkout faster than another commit? Runs benchmark/scenarios.rb on both.
+# (`bundle exec rake bench` measures ZSV against Ruby's CSV instead.)
+#
+#   bin/bench [ref] [--only REGEXP] [--time SECONDS] [--markdown] [--json PATH] [--no-compile]
+#
+#   ref              the commit to compare with (default: the merge base with origin/main).
+#                    Built once per commit, under tmp/bench/, from `git archive`
+#   --only REGEXP    scenarios whose name matches
+#   --time SECONDS   measured per scenario and side (default 2)
+#   --markdown       print a Markdown table
+#   --json PATH      also write the numbers
+#   --no-compile     measure the extension already in lib/zsv/; for an agent that does not own
+#                    the build
+#
+# Each side runs in its own process and they take turns, so load on the machine hits both. "speedup"
+# is base time / tree time, from the best run of each. For the noise floor on this machine, compare
+# a clean checkout with HEAD: every ratio should be 1.00x.
+#
+# Exit: 0 measured · 1 a build or a scenario failed · 75 environment missing.
+set -euo pipefail
+# shellcheck source-path=SCRIPTDIR source=_dx.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
+cd "$ROOT" || exit 1
+
+compile=1
+arguments=()
+for argument in "$@"; do
+  case "$argument" in
+    -h | --help) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --no-compile) compile=0 ;;
+    *) arguments+=("$argument") ;;
+  esac
+done
+
+use_ruby
+require_gems
+require_toolchain
+if [ "$compile" = 1 ]; then
+  lock_build
+  bundle exec rake compile >&2
+fi
+extension_built || env_missing "the C extension is not compiled (lib/zsv/zsv.so is missing)" "bin/setup"
+
+exec ruby benchmark/compare.rb ${arguments[@]+"${arguments[@]}"}

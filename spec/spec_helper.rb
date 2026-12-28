@@ -1,6 +1,8 @@
 # frozen_string_literal: true
 
 require 'zsv'
+require 'open3'
+require 'rbconfig'
 require 'tmpdir'
 
 RSpec.configure do |config|
@@ -30,6 +32,23 @@ module CSVHelpers
   end
 end
 
+# Helper to run code in a Ruby of its own
+module ChildHelpers
+  LIB = File.expand_path('../lib', __dir__)
+
+  # Runs +script+ in a fresh Ruby that has zsv loaded and nothing else (no
+  # RubyGems either), and returns what it printed. For code that sets
+  # GC.stress: that is a full GC per allocation, and the heap of such a child
+  # is a small fraction of the suite's.
+  def run_in_child(script)
+    command = [RbConfig.ruby, '--disable=all', '-I', LIB, '-r', 'zsv', '-e', script]
+    output, status = Open3.capture2e({ 'RUBYOPT' => nil }, *command)
+    expect(status.success?).to be(true), output
+    output
+  end
+end
+
 RSpec.configure do |config|
   config.include CSVHelpers
+  config.include ChildHelpers
 end

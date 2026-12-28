@@ -11,10 +11,8 @@ RSpec.describe 'canary build helpers' do
   describe 'archive indexer' do
     it 'passes the target Ruby toolchain indexer to configure and make' do
       source = File.read(File.join(root, 'ext/zsv/extconf.rb'))
-      method = source[/def build_env\n.*?^end/m]
-      build = source[/def build_zsv\(source_dir, build_dir\)\n.*?^end/m]
-      expect(method).not_to be_nil
-      expect(build).not_to be_nil
+      methods = %w[build_env write_compiler build_zsv].map { |name| source[/^def #{name}\b.*?^end/m] }
+      expect(methods).to all(be_a(String))
       script = <<~RUBY
         require 'rbconfig'
         require 'fileutils'
@@ -29,12 +27,12 @@ RSpec.describe 'canary build helpers' do
           def self.version; '1.2.3'; end
         end
         def run!(env, *cmd)
-          puts ([cmd.first] + env.values_at('CC', 'AR', 'RANLIB', 'CROSS_COMPILING')).join('|')
+          puts ([cmd.first, File.read(env['CC']).lines.last.chomp] +
+                env.values_at('AR', 'RANLIB', 'CROSS_COMPILING')).join('|')
           FileUtils.mkdir_p('build/os/rel/cc/lib')
           FileUtils.touch('build/os/rel/cc/lib/libzsv.a')
         end
-        #{method}
-        #{build}
+        #{methods.join("\n")}
         Dir.mktmpdir do |dir|
           Dir.mkdir(File.join(dir, 'source'))
           build_zsv(File.join(dir, 'source'), File.join(dir, 'build'))
@@ -47,8 +45,8 @@ RSpec.describe 'canary build helpers' do
       output, status = Open3.capture2({ 'LD_PRELOAD' => nil }, RbConfig.ruby, '-e', script)
       expect(status).to be_success
       expect(output.lines.map(&:chomp)).to eq(
-        ['./configure|clang -std=gnu23|target-ar|target-ranlib|yes',
-         'make|clang -std=gnu23|target-ar|target-ranlib|yes',
+        ['./configure|exec clang -std=gnu23 "$@"|target-ar|target-ranlib|yes',
+         'make|exec clang -std=gnu23 "$@"|target-ar|target-ranlib|yes',
          'ranlib', 'ranlib']
       )
     end

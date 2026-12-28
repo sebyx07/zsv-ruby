@@ -60,6 +60,38 @@ RSpec.describe 'ZSV input and enumeration' do
       end
     end
 
+    it 'takes a String with bytes invalid in its encoding as data' do
+      expect(ZSV.new("\xFF\n").read).to eq([["\xFF"]])
+      expect(ZSV.new("\xFF,b").read).to eq([["\xFF", 'b']])
+      expect(ZSV.new("a\n".encode(Encoding::UTF_16LE)).read).to eq([['a']])
+    end
+
+    it 'refuses an IO in an encoding whose separators it cannot find' do
+      io = StringIO.new("a,b\n".encode(Encoding::UTF_16LE))
+
+      expect { ZSV.new(io) }.to raise_error(ArgumentError, /must be ASCII-compatible for files and IOs, got UTF-16LE/)
+    end
+
+    it 'drops a BOM that arrives in pieces' do
+      [1, 2, 3].each do |piece|
+        io = StringIO.new("\xEF\xBB\xBFa,b\n")
+        io.define_singleton_method(:read) { |size| super([size, piece].min) }
+
+        expect(ZSV.new(io).read).to eq([%w[a b]])
+      end
+    end
+
+    it 'yields the rows of an interactive IO as they arrive' do
+      IO.pipe do |reader, writer|
+        interactive = Object.new
+        interactive.define_singleton_method(:read) { |size| reader.readpartial(size) }
+        parser = ZSV.new(interactive)
+        writer.write("a,b\n1,")
+
+        expect(parser.shift).to eq(%w[a b])
+      end
+    end
+
     it 'reads an IO in pieces, not all at once' do
       io = StringIO.new("a,b\n" * 200_000)
       parser = ZSV.new(io)
@@ -228,22 +260,25 @@ RSpec.describe 'ZSV input and enumeration' do
       expect(parser.each_row { |row| row }).to equal(parser)
     end
 
-    it 'reads a Pathname given to #initialize as a path, not as an IO' do
-      with_csv_file(data) do |path|
-        parser = ZSV::Parser.allocate
-        parser.send(:initialize, Pathname(path))
-
-        expect(parser.read).to eq(rows)
-      ensure
-        parser&.close
-      end
+    it 'reads a Pathname as a path, not as an IO' do
+      with_csv_file(data) { |path| expect(ZSV::Parser.new(Pathname(path)).read).to eq(rows) }
     end
 
-    it 'refuses a second #initialize, even after a failed one' do
-      parser = ZSV::Parser.allocate
+    it 'cannot exist without a source' do
+      expect { ZSV::Parser.allocate }.to raise_error(TypeError, /allocator undefined/)
+      expect { ZSV.new(data).dup }.to raise_error(TypeError, /allocator undefined/)
+    end
 
-      expect { parser.send(:initialize, 'missing.csv') }.to raise_error(Errno::ENOENT)
-      expect { parser.send(:initialize, data) }.to raise_error(RuntimeError, /already initialized/)
+    it 'is closed when its construction failed' do
+      expect { ZSV::Parser.from_path('missing.csv') }.to raise_error(Errno::ENOENT)
+
+      ObjectSpace.each_object(ZSV::Parser) do |parser|
+        next unless parser.closed?
+
+        expect(parser.shift).to be_nil
+        expect(parser.read).to eq([])
+        expect { parser.rewind }.to raise_error(IOError)
+      end
     end
 
     it 'supports each_with_index, each.with_index and lazy' do

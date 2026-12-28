@@ -24,8 +24,8 @@ size or a rate you cannot see is marked `measure first: yes`. Do not fix what is
      `release.yml` runs that whole workflow before any `gem push`.
    - Inputs are pinned: Ruby by `.ruby-version`; zsv by version and tarball SHA-256 in
      `ext/zsv/ZSV_UPSTREAM`, with the vendored tree checked against it (`rake zsv:check` before
-     `rake build`, `extconf.rb` before compile). `Gemfile.lock` is not committed, as for any gem
-     (`.gitignore`): not a finding. The gemspec has no runtime dependency.
+     `rake build`, `extconf.rb` before compile); development gems by `Gemfile.lock`, committed with
+     checksums. The gemspec has no runtime dependency.
    - The packaged gem is proved, not only the checkout: installed with the network disabled, and
      each precompiled gem loaded on its own platform (`native-gems.yml`).
    - A bad release can be undone: `RELEASE.md` § If a release fails says how (the owner yanks, the

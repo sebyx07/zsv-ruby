@@ -12,11 +12,6 @@ VALUE eZSVError = Qnil;
 VALUE eMalformedCSVError = Qnil;
 VALUE eInvalidEncodingError = Qnil;
 
-static ID id_file_p;
-static ID id_read;
-static ID id_to_path;
-static ID id_eof_p;
-
 static void zsv_parser_gc_mark(void *ptr)
 {
     zsv_parser_mark((zsv_ruby_parser_t *)ptr);
@@ -51,94 +46,29 @@ static const rb_data_type_t zsv_parser_type = {
     .flags = RUBY_TYPED_FREE_IMMEDIATELY,
 };
 
-/* Unwrap the parser struct without checking that it was initialized */
-static zsv_ruby_parser_t *get_parser_struct(VALUE self)
+/* Unwrap parser from Ruby object */
+static zsv_ruby_parser_t *get_parser(VALUE self)
 {
     zsv_ruby_parser_t *parser;
     TypedData_Get_Struct(self, zsv_ruby_parser_t, &zsv_parser_type, parser);
     return parser;
 }
 
-/* Unwrap parser from Ruby object */
-static zsv_ruby_parser_t *get_parser(VALUE self)
-{
-    zsv_ruby_parser_t *parser = get_parser_struct(self);
-    if (parser->source_kind == ZSV_SOURCE_NONE) {
-        rb_raise(eZSVError, "uninitialized ZSV::Parser");
-    }
-    return parser;
-}
+typedef void (*zsv_parser_init_t)(zsv_ruby_parser_t *parser, VALUE source, VALUE opts_hash);
 
-/* Allocate function for Parser class: the struct is owned by the object from
- * the start, so an exception during initialize cannot leak it */
-static VALUE zsv_parser_alloc(VALUE klass)
-{
-    zsv_ruby_parser_t *parser;
-    VALUE obj = TypedData_Make_Struct(klass, zsv_ruby_parser_t, &zsv_parser_type, parser);
-    zsv_parser_init_struct(parser);
-    return obj;
-}
-
-/* A String with a line break is CSV data. Without one it is a path when such
- * a file exists, or when it has no comma (so "data.csv" missing still raises
- * Errno::ENOENT); otherwise it is a single CSV line such as "a,b". */
-static bool zsv_string_is_csv_data(VALUE string)
-{
-    const char *ptr = RSTRING_PTR(string);
-    long len = RSTRING_LEN(string);
-
-    if (memchr(ptr, '\n', len) || memchr(ptr, '\r', len) || memchr(ptr, '\0', len)) {
-        return true;
-    }
-    if (RTEST(rb_funcall(rb_cFile, id_file_p, 1, string))) {
-        return false;
-    }
-    /* File.file? allocates: re-read the pointer, the bytes may have moved */
-    return memchr(RSTRING_PTR(string), ',', len) != NULL;
-}
-
-/*
- * call-seq:
- *   ZSV::Parser.new(source, **options) -> parser
- *
- * Creates a new parser. +source+ is a path-like object (#to_path, such as a
- * Pathname), an IO-like object (anything responding to #read), a file path,
- * or CSV data. A File answers both #to_path and #read and is read as a
- * stream, from its current position; a Pathname also answers #read (the
- * whole file on every call) and is opened as a path. A String is treated as
- * CSV data when it contains a line break, or a comma and no such file
- * exists; use Parser.from_string or Parser.from_path to avoid the guess.
- */
-static VALUE rb_zsv_parser_initialize(int argc, VALUE *argv, VALUE self)
+/* Create a parser over a source. The class has no allocator, so this is the
+ * only way to get one and no method ever sees a parser without a source. The
+ * struct is owned by the object from the start: if init raises, it is freed
+ * with the object. */
+static VALUE zsv_parser_create(VALUE klass, zsv_parser_init_t init, int argc, VALUE *argv)
 {
     VALUE source, opts;
     rb_scan_args(argc, argv, "11", &source, &opts);
 
-    zsv_ruby_parser_t *parser = get_parser_struct(self);
-
-    if (RB_TYPE_P(source, T_STRING)) {
-        if (zsv_string_is_csv_data(source)) {
-            zsv_parser_init_string(parser, source, opts);
-        } else {
-            zsv_parser_init_path(parser, source, opts);
-        }
-    } else if (rb_respond_to(source, id_to_path) && !rb_respond_to(source, id_eof_p)) {
-        zsv_parser_init_path(parser, source, opts);
-    } else if (rb_respond_to(source, id_read)) {
-        zsv_parser_init_io(parser, source, opts);
-    } else {
-        rb_raise(rb_eTypeError, "expected a String, path or IO-like object, got %s",
-                 rb_obj_classname(source));
-    }
-
-    return self;
-}
-
-/* Allocate a parser object of +klass+; it frees itself if init raises */
-static VALUE zsv_new_parser_object(VALUE klass, zsv_ruby_parser_t **parser)
-{
-    VALUE obj = zsv_parser_alloc(klass);
-    *parser = get_parser_struct(obj);
+    zsv_ruby_parser_t *parser;
+    VALUE obj = TypedData_Make_Struct(klass, zsv_ruby_parser_t, &zsv_parser_type, parser);
+    zsv_parser_init_struct(parser);
+    init(parser, source, opts);
     return obj;
 }
 
@@ -150,13 +80,7 @@ static VALUE zsv_new_parser_object(VALUE klass, zsv_ruby_parser_t **parser)
  */
 static VALUE rb_zsv_parser_s_from_string(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE string, opts;
-    rb_scan_args(argc, argv, "11", &string, &opts);
-
-    zsv_ruby_parser_t *parser;
-    VALUE obj = zsv_new_parser_object(klass, &parser);
-    zsv_parser_init_string(parser, string, opts);
-    return obj;
+    return zsv_parser_create(klass, zsv_parser_init_string, argc, argv);
 }
 
 /*
@@ -167,13 +91,19 @@ static VALUE rb_zsv_parser_s_from_string(int argc, VALUE *argv, VALUE klass)
  */
 static VALUE rb_zsv_parser_s_from_path(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE path, opts;
-    rb_scan_args(argc, argv, "11", &path, &opts);
+    return zsv_parser_create(klass, zsv_parser_init_path, argc, argv);
+}
 
-    zsv_ruby_parser_t *parser;
-    VALUE obj = zsv_new_parser_object(klass, &parser);
-    zsv_parser_init_path(parser, path, opts);
-    return obj;
+/*
+ * call-seq:
+ *   ZSV::Parser.from_io(io, **options) -> parser
+ *
+ * Creates a parser over an IO-like object (anything responding to #read), read
+ * from its current position as the rows are consumed.
+ */
+static VALUE rb_zsv_parser_s_from_io(int argc, VALUE *argv, VALUE klass)
+{
+    return zsv_parser_create(klass, zsv_parser_init_io, argc, argv);
 }
 
 /*
@@ -252,16 +182,15 @@ static VALUE rb_zsv_parser_closed_p(VALUE self)
     return zsv_parser_closed(get_parser(self)) ? Qtrue : Qfalse;
 }
 
-static VALUE zsv_read_all(VALUE parser_obj)
+/*
+ * call-seq:
+ *   parser.read -> array
+ *
+ * Reads all remaining rows. Aliased as #to_a.
+ */
+static VALUE rb_zsv_parser_read(VALUE self)
 {
-    zsv_ruby_parser_t *parser = get_parser(parser_obj);
-    VALUE result = rb_ary_new();
-    VALUE row;
-
-    while (!NIL_P(row = zsv_parser_shift(parser))) {
-        rb_ary_push(result, row);
-    }
-    return result;
+    return zsv_parser_read_all(get_parser(self));
 }
 
 /* rb_ensure callback: close the parser even if parsing or the block raised */
@@ -274,22 +203,14 @@ static VALUE zsv_close_parser_object(VALUE parser_obj)
 /*
  * call-seq:
  *   ZSV.foreach(path, **options) {|row| block } -> nil
- *   ZSV.foreach(path, **options) -> enumerator
  *
  * Efficiently streams rows from a CSV file.
  */
 static VALUE rb_zsv_foreach(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE path, opts;
-    rb_scan_args(argc, argv, "11", &path, &opts);
-
-    RETURN_ENUMERATOR(klass, argc, argv);
-
-    zsv_ruby_parser_t *parser;
-    VALUE parser_obj = zsv_new_parser_object(cParser, &parser);
-    zsv_parser_init_path(parser, path, opts);
-
-    rb_ensure(rb_zsv_parser_each, parser_obj, zsv_close_parser_object, parser_obj);
+    (void)klass;
+    VALUE parser = zsv_parser_create(cParser, zsv_parser_init_path, argc, argv);
+    rb_ensure(rb_zsv_parser_each, parser, zsv_close_parser_object, parser);
     return Qnil;
 }
 
@@ -301,17 +222,9 @@ static VALUE rb_zsv_foreach(int argc, VALUE *argv, VALUE klass)
  */
 static VALUE rb_zsv_parse(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE string, opts;
     (void)klass;
-    rb_scan_args(argc, argv, "11", &string, &opts);
-
-    Check_Type(string, T_STRING);
-
-    zsv_ruby_parser_t *parser;
-    VALUE parser_obj = zsv_new_parser_object(cParser, &parser);
-    zsv_parser_init_string(parser, string, opts);
-
-    return rb_ensure(zsv_read_all, parser_obj, zsv_close_parser_object, parser_obj);
+    VALUE parser = zsv_parser_create(cParser, zsv_parser_init_string, argc, argv);
+    return rb_ensure(rb_zsv_parser_read, parser, zsv_close_parser_object, parser);
 }
 
 /*
@@ -322,51 +235,27 @@ static VALUE rb_zsv_parse(int argc, VALUE *argv, VALUE klass)
  */
 static VALUE rb_zsv_read(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE path, opts;
     (void)klass;
-    rb_scan_args(argc, argv, "11", &path, &opts);
-
-    zsv_ruby_parser_t *parser;
-    VALUE parser_obj = zsv_new_parser_object(cParser, &parser);
-    zsv_parser_init_path(parser, path, opts);
-
-    return rb_ensure(zsv_read_all, parser_obj, zsv_close_parser_object, parser_obj);
+    VALUE parser = zsv_parser_create(cParser, zsv_parser_init_path, argc, argv);
+    return rb_ensure(rb_zsv_parser_read, parser, zsv_close_parser_object, parser);
 }
 
 /*
  * call-seq:
- *   ZSV.open(path, mode="r", **options) -> parser
- *   ZSV.open(path, mode="r", **options) {|parser| block } -> result
+ *   ZSV.open(path, **options) -> parser
+ *   ZSV.open(path, **options) {|parser| block } -> result
  *
  * Opens a CSV file for reading. If a block is given, the parser is
  * automatically closed after the block completes.
  */
 static VALUE rb_zsv_open(int argc, VALUE *argv, VALUE klass)
 {
-    VALUE path, mode, opts;
     (void)klass;
-    rb_scan_args(argc, argv, "11:", &path, &mode, &opts);
-
-    /* If mode is a hash, it's actually the options */
-    if (!NIL_P(mode) && RB_TYPE_P(mode, T_HASH)) {
-        opts = mode;
-        mode = Qnil;
-    }
-
-    /* Currently only support read mode */
-    if (!NIL_P(mode) && strcmp(StringValueCStr(mode), "r") != 0) {
-        rb_raise(rb_eNotImpError, "Only read mode is currently supported");
-    }
-
-    zsv_ruby_parser_t *parser;
-    VALUE parser_obj = zsv_new_parser_object(cParser, &parser);
-    zsv_parser_init_path(parser, path, opts);
-
+    VALUE parser = zsv_parser_create(cParser, zsv_parser_init_path, argc, argv);
     if (rb_block_given_p()) {
-        return rb_ensure(rb_yield, parser_obj, zsv_close_parser_object, parser_obj);
+        return rb_ensure(rb_yield, parser, zsv_close_parser_object, parser);
     }
-
-    return parser_obj;
+    return parser;
 }
 
 /* Initialize the extension */
@@ -377,24 +266,21 @@ void Init_zsv(void)
     rb_ext_ractor_safe(true);
 #endif
 
-    id_file_p = rb_intern("file?");
-    id_read = rb_intern("read");
-    id_to_path = rb_intern("to_path");
-    id_eof_p = rb_intern("eof?");
-
     /* Define module */
     mZSV = rb_define_module("ZSV");
 
     /* Define Parser class */
     cParser = rb_define_class_under(mZSV, "Parser", rb_cObject);
     rb_include_module(cParser, rb_mEnumerable);
-    rb_define_alloc_func(cParser, zsv_parser_alloc);
+    rb_undef_alloc_func(cParser); /* see zsv_parser_create */
     rb_define_singleton_method(cParser, "from_string", rb_zsv_parser_s_from_string, -1);
     rb_define_singleton_method(cParser, "from_path", rb_zsv_parser_s_from_path, -1);
-    rb_define_method(cParser, "initialize", rb_zsv_parser_initialize, -1);
+    rb_define_singleton_method(cParser, "from_io", rb_zsv_parser_s_from_io, -1);
     rb_define_method(cParser, "shift", rb_zsv_parser_shift, 0);
     rb_define_method(cParser, "each", rb_zsv_parser_each, 0);
     rb_define_alias(cParser, "each_row", "each");
+    rb_define_method(cParser, "read", rb_zsv_parser_read, 0);
+    rb_define_alias(cParser, "to_a", "read");
     rb_define_method(cParser, "rewind", rb_zsv_parser_rewind, 0);
     rb_define_method(cParser, "close", rb_zsv_parser_close, 0);
     rb_define_method(cParser, "headers", rb_zsv_parser_headers_get, 0);
