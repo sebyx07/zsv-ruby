@@ -66,10 +66,32 @@ RSpec.describe 'gem package' do
       end
     end
 
+    it 'loads the adjacent extension when required by absolute path without a load path entry' do
+      with_loader do |lib, _extensions, native|
+        copy_extension(native, lib, versioned: false)
+        script = 'require ARGV.fetch(0); abort "parse failed" unless ZSV.parse("a,b\n") == [%w[a b]]'
+        _output, error, status = Open3.capture3({ 'RUBYOPT' => nil, 'RUBYLIB' => nil }, RbConfig.ruby,
+                                                '--disable-gems', '-e', script, File.join(lib, 'zsv.rb'))
+        expect(status).to be_success, error
+      end
+    end
+
     it 'does not hide errors raised while loading the versioned extension' do
       with_loader do |lib, extensions, native|
         copy_extension(native, extensions, versioned: false)
         directory = File.join(extensions, 'zsv', RUBY_VERSION[/\A\d+\.\d+/])
+        FileUtils.mkdir_p(directory)
+        File.write(File.join(directory, 'zsv.rb'), "require 'zsv_missing_loader_dependency'\n")
+        _output, error, status = run_loader(lib, extensions)
+        expect(status).not_to be_success
+        expect(error).to include('zsv_missing_loader_dependency')
+      end
+    end
+
+    it 'does not hide errors raised while loading the source extension' do
+      with_loader do |lib, extensions, native|
+        copy_extension(native, lib, versioned: false)
+        directory = File.join(extensions, 'zsv')
         FileUtils.mkdir_p(directory)
         File.write(File.join(directory, 'zsv.rb'), "require 'zsv_missing_loader_dependency'\n")
         _output, error, status = run_loader(lib, extensions)

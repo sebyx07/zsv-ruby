@@ -9,7 +9,13 @@ begin
 rescue LoadError => e
   raise unless e.path == extension
 
-  require 'zsv/zsv'
+  begin
+    require 'zsv/zsv'
+  rescue LoadError => source_error
+    raise unless source_error.path == 'zsv/zsv'
+
+    require_relative 'zsv/zsv'
+  end
 end
 require_relative 'zsv/errors'
 require_relative 'zsv/options'
