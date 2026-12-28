@@ -23,6 +23,24 @@ end
 
 It parses; it does not write CSV. For generating CSV, converters, or `CSV::Table`, keep using `csv`.
 
+## How much faster
+
+**3 to 12 times faster than `CSV`** on the same rows, and up to 18 times when you need only a few columns:
+
+| Reading a file with `foreach` | `CSV` | `ZSV` | Speedup | Gain |
+|---|---:|---:|---:|---:|
+| Quoted fields | 17 MB/s | 202 MB/s | **12.2x** | +1,123% |
+| Columns that repeat their values | 23 MB/s | 198 MB/s | **8.5x** | +746% |
+| Mixed fields, 10 columns | 35 MB/s | 193 MB/s | **5.6x** | +456% |
+| Mixed fields, 100 columns | 61 MB/s | 206 MB/s | **3.4x** | +236% |
+| `headers: true`, 10 columns | 23 MB/s | 106 MB/s | **4.7x** | +369% |
+| `liberal_parsing: false`, quoted fields | 17 MB/s | 179 MB/s | **10.7x** | +974% |
+| 3 of 100 columns, with `columns:` | 60 MB/s | 1,098 MB/s | **18.2x** | +1,717% |
+
+`ZSV.read` also takes less memory to hold 100,000 rows: 11 MB instead of 44 MB as Arrays (75% less), 46 MB instead of 104 MB with `headers: true` (56% less).
+
+Measured on gem 1.4.4.2 against csv 3.3.7, Ruby 4.0.10 with YJIT, x86_64 Linux, in [this CI run](https://github.com/sebyx07/zsv-ruby/actions/runs/52236908671), which has the arm64 results too. With `headers: true`, `CSV` gives a `CSV::Row` and `ZSV` a Hash. Your data and CPU will give other numbers: [measure them](#performance).
+
 ## Install
 
 ```ruby
@@ -157,9 +175,9 @@ The suite compares ZSV's rows with `CSV`'s for the same input. These differences
 
 ## Performance
 
-zsv scans input with SIMD instructions and the extension builds Ruby rows directly in C, so parsing is faster than the pure-Ruby `CSV`. How much depends on the shape of the data (row width, quoting), the options (rows as Hashes cost more than rows as Arrays), the CPU and the Ruby version, so this README does not carry a headline number.
+zsv scans input with SIMD instructions and the extension builds Ruby rows directly in C, so parsing is faster than the pure-Ruby `CSV`. How much depends on the shape of the data (row width, quoting), the options (rows as Hashes cost more than rows as Arrays), the CPU and the Ruby version. [How much faster](#how-much-faster) has the numbers of one run.
 
-**Current numbers are produced by CI**: the [Benchmarks workflow](https://github.com/sebyx07/zsv-ruby/actions/workflows/benchmark.yml) runs on every push to `main` that changes the extension, the library or a benchmark, on x86_64 and arm64 Linux, and prints the full output in each run's summary, with the Ruby version and commit.
+**Newer numbers are produced by CI**: the [Benchmarks workflow](https://github.com/sebyx07/zsv-ruby/actions/workflows/benchmark.yml) runs on every push to `main` that changes the extension, the library or a benchmark, on x86_64 and arm64 Linux, and prints the full output in each run's summary, with the Ruby version and commit.
 
 What to expect: the gain over `CSV` is largest on quoted fields, on columns that repeat their values and with `columns:`.
 
