@@ -4,6 +4,8 @@
 
 /* Symbol constants for option keys */
 static ID id_headers;
+static ID id_columns;
+static ID id_strict;
 static ID id_col_sep;
 static ID id_quote_char;
 static ID id_skip_lines;
@@ -17,9 +19,11 @@ void zsv_options_init(zsv_ruby_options_t *opts)
     opts->delimiter = ',';
     opts->headers = false;
     opts->header_array = Qnil;
+    opts->columns = Qnil;
+    opts->strict = false;
     opts->skip_lines = 0;
     opts->encoding = rb_utf8_encoding();
-    opts->buffer_size = ZSV_DEFAULT_SCANNER_BUFFSIZE;
+    opts->buffer_size = ZSV_RUBY_DEFAULT_BUFFER_SIZE;
     opts->max_columns = ZSV_MAX_COLS_DEFAULT;
     opts->max_row_size = ZSV_RUBY_DEFAULT_MAX_ROW_SIZE;
 }
@@ -61,8 +65,9 @@ void zsv_options_parse(VALUE opts_hash, zsv_ruby_options_t *opts)
     if (!NIL_P(col_sep)) {
         opts->delimiter = parse_single_char(col_sep, "col_sep");
         /* zsv silently replaces these delimiters with ',' */
-        if (opts->delimiter == '\n' || opts->delimiter == '\r' || opts->delimiter == '"') {
-            rb_raise(rb_eArgError, "col_sep cannot be a newline or a double quote");
+        if (opts->delimiter == '\n' || opts->delimiter == '\r' || opts->delimiter == '"' ||
+            opts->delimiter == '\0') {
+            rb_raise(rb_eArgError, "col_sep cannot be a newline, a double quote or NUL");
         }
     }
 
@@ -79,6 +84,14 @@ void zsv_options_parse(VALUE opts_hash, zsv_ruby_options_t *opts)
     } else {
         opts->headers = RTEST(headers);
     }
+
+    VALUE columns = get_option(opts_hash, id_columns);
+    if (!NIL_P(columns)) {
+        Check_Type(columns, T_ARRAY);
+        opts->columns = columns;
+    }
+
+    opts->strict = RTEST(get_option(opts_hash, id_strict));
 
     VALUE skip_lines = get_option(opts_hash, id_skip_lines);
     if (!NIL_P(skip_lines)) {
@@ -116,6 +129,8 @@ void zsv_options_parse(VALUE opts_hash, zsv_ruby_options_t *opts)
 void Init_zsv_options(void)
 {
     id_headers = rb_intern("headers");
+    id_columns = rb_intern("columns");
+    id_strict = rb_intern("strict");
     id_col_sep = rb_intern("col_sep");
     id_quote_char = rb_intern("quote_char");
     id_skip_lines = rb_intern("skip_lines");

@@ -6,16 +6,22 @@
 #   bin/check files <path>…   only the named files: rubocop on the Ruby ones, clang-format on the
 #                             C ones, rspec on the *_spec.rb ones. Never compiles (safe when
 #                             agents share the checkout); needs an extension already built.
-#   bin/check asan            memory safety: clean rebuild with AddressSanitizer + UBSan, full
-#                             rspec with the sanitizer runtimes preloaded, then a clean rebuild
-#                             of the normal extension. Linux + gcc only (exit 75 elsewhere);
-#                             the same recipe as the `sanitizers` job of ci.yml.
+#   bin/check asan [command]  memory safety: clean rebuild with AddressSanitizer + UBSan, full
+#                             rspec (or the command, such as bin/fuzz) with the sanitizer
+#                             runtimes preloaded, then a clean rebuild of the normal extension
+#                             (ZSV_KEEP_ASAN_BUILD=1 skips it, for a checkout that is thrown
+#                             away). Linux + gcc only (exit 75 elsewhere). CI's `sanitizers` job
+#                             runs it.
 #
 # Exit: 0 green · 75 environment missing (nothing was graded: run bin/setup) · 1 a check failed.
-# Every failure prints the failing command and the command to rerun just that step.
+# Every failure prints the step's output and the command that reruns just that step.
 #
-# There is ONE compiled artifact (lib/zsv/zsv.so, built through tmp/): two `bin/check` or
-# `rake compile` runs at once in one checkout corrupt each other. Only `files` is safe then.
+# Lint and the compile run at the same time, then rspec, one process per spec file, up to
+# ZSV_JOBS at once (default: the CPU count). Output is buffered per step; a passing step prints
+# one line, plus the compiler warnings in our C.
+#
+# There is ONE compiled artifact (lib/zsv/zsv.so, built through tmp/), so every mode but `files`
+# holds the checkout's build lock: a second run waits for the first.
 #
 # clang-format: graded when installed. When it is not, the step is reported as NOT GRADED and
 # the run can still be green; CI always grades it. ZSV_REQUIRE_CLANG_FORMAT=1 (CI sets it)
@@ -26,17 +32,19 @@
 set -uo pipefail
 # shellcheck source-path=SCRIPTDIR source=_dx.sh
 source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
+require_bash
 cd "$ROOT" || exit 1
 
 RUBY_FILE_PATTERN='(\.rb|\.rake|\.gemspec|/Gemfile|/Rakefile)$|^(Gemfile|Rakefile)$'
 # Our C, never the vendored zsv source.
 C_FILE_PATTERN='^ext/zsv/[^/]+\.(c|h)$'
 
-usage() { sed -n '2,26p' "$0" | sed 's/^# \{0,1\}//'; }
+usage() { sed -n '2,31p' "$0" | sed 's/^# \{0,1\}//'; }
 
 mode="${1:-full}"
 case "$mode" in
-  full | fast | asan) [ "$#" -le 1 ] || { usage >&2; exit 2; } ;;
+  full | fast) [ "$#" -le 1 ] || { usage >&2; exit 2; } ;;
+  asan) shift ;;
   files) shift; [ "$#" -ge 1 ] || { usage >&2; exit 2; } ;;
   -h | --help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
@@ -44,21 +52,120 @@ esac
 
 failed=()
 not_graded=()
+max_jobs="${ZSV_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)}"
 
-# run_step <name> <command…> — runs the command, records a failure, keeps going.
-run_step() {
-  local name="$1" status
+logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
+# Job control gives each background step a process group, so an interrupt stops all of its children.
+set -m
+stop_steps() {
+  local pid
+  for pid in $(jobs -p); do kill -- "-$pid" 2>/dev/null; done
+}
+trap 'stop_steps; exit 130' INT TERM
+
+# start_step <name> <command…> — runs the command in the background, its output in a log.
+# finish_steps waits for every started step, prints them in order and records the failures.
+step_names=()
+step_commands=()
+step_pids=()
+start_step() {
+  local name="$1"
   shift
-  step "$name: $*"
-  "$@"
-  status=$?
+  (
+    started=$SECONDS
+    "$@" >"$logs/$name.log" 2>&1
+    status=$?
+    echo $((SECONDS - started)) >"$logs/$name.seconds"
+    exit "$status"
+  ) &
+  step_names+=("$name")
+  step_commands+=("$*")
+  step_pids+=("$!")
+}
+
+finish_steps() {
+  local i
+  for i in "${!step_pids[@]}"; do
+    if wait "${step_pids[$i]}"; then
+      report_step "${step_names[$i]}" 0 "${step_commands[$i]}"
+    else
+      report_step "${step_names[$i]}" "$?" "${step_commands[$i]}"
+    fi
+  done
+  step_names=()
+  step_commands=()
+  step_pids=()
+}
+
+# report_step <name> <exit status> <command> — one line for a pass, the whole log for a failure.
+report_step() {
+  local name="$1" status="$2" seconds
+  seconds="$(cat "$logs/$name.seconds" 2>/dev/null || echo '?')"
   if [ "$status" -eq 0 ]; then
-    ok "$name"
+    printf '  ✔ %s (%ss)\n' "$name" "$seconds"
+    grep -hE '(^|/)ext/zsv/[a-z_]+\.[ch]:.*warning:' "$logs/$name.log" | sed 's/^/    ! /'
   else
+    printf '\n▸ %s: %s\n' "$name" "$3"
+    cat "$logs/$name.log"
     printf '  ✗ %s (exit %s)\n' "$name" "$status"
-    failed+=("$name|$*")
+    failed+=("$name|$3")
   fi
 }
+
+# run_step <name> <command…> — one step on its own.
+run_step() {
+  start_step "$@"
+  finish_steps
+}
+
+# rspec_step <name> <wrapper> <spec files…> -- <rspec args…> — one rspec process per file, up to
+# $max_jobs at once, each started through <wrapper>. Every process merges its results into
+# .rspec_status (rspec locks the file), so --only-failures sees them all. Running no example at all
+# is a failure: it graded nothing.
+rspec_step() {
+  local name="$1" wrapper="$2" files=() logs_run=() file log total running=0 broken=() started=$SECONDS
+  shift 2
+  while [ "$1" != -- ]; do
+    files+=("$1")
+    shift
+  done
+  shift
+  for file in "${files[@]}"; do
+    if [ "$running" -ge "$max_jobs" ]; then
+      wait -n
+      running=$((running - 1))
+    fi
+    log="$logs/${file//\//_}"
+    logs_run+=("$log")
+    { "$wrapper" bundle exec rspec --format progress "$@" "$file" >"$log" 2>&1 && touch "$log.passed"; } &
+    running=$((running + 1))
+  done
+  wait
+
+  for file in "${files[@]}"; do
+    log="$logs/${file//\//_}"
+    [ -e "$log.passed" ] || broken+=("$file")
+  done
+  total="$(cat /dev/null "${logs_run[@]}" | awk '/^[0-9]+ examples?, / { n += $1 } END { print n + 0 }')"
+  if [ "${#broken[@]}" -eq 0 ] && [ "$total" -eq 0 ]; then
+    printf '  ✗ %s: no example ran (%s spec files)\n' "$name" "${#files[@]}"
+    failed+=("$name|bundle exec rspec${*:+ $*} ${files[*]}")
+    return
+  fi
+  if [ "${#broken[@]}" -eq 0 ]; then
+    printf '  ✔ %s (%ss): %s examples in %s files\n' "$name" "$((SECONDS - started))" "$total" "${#files[@]}"
+    return
+  fi
+  for file in "${broken[@]}"; do
+    printf '\n▸ %s: %s\n' "$name" "$file"
+    cat "$logs/${file//\//_}"
+  done
+  printf '  ✗ %s (%ss): %s of %s files failed: %s\n' "$name" "$((SECONDS - started))" "${#broken[@]}" "${#files[@]}" "${broken[*]}"
+  failed+=("$name|bundle exec rspec${*:+ $*} ${broken[*]}")
+}
+
+all_spec_files() { find spec -name '*_spec.rb' | sort; }
 
 # Files changed against origin/main (committed, staged, unstaged, untracked), still on disk,
 # matching the pattern in $1.
@@ -73,20 +180,19 @@ changed_files() {
 
 all_c_files() { git ls-files --cached --others --exclude-standard -- 'ext/zsv/*.c' 'ext/zsv/*.h' | grep -E "$C_FILE_PATTERN" | sort -u; }
 
-# clang_format_step <file…> — grades the files, or records the step as not graded.
+# clang_format_step <file…> — starts grading the files, or records the step as not graded.
 clang_format_step() {
-  [ "$#" -gt 0 ] || { step "clang-format: no C files to check, skipped"; return; }
+  [ "$#" -gt 0 ] || { ok "clang-format: no C files to check, skipped"; return; }
   if ! command -v clang-format >/dev/null 2>&1; then
     [ "${ZSV_REQUIRE_CLANG_FORMAT:-}" != 1 ] ||
       env_missing "clang-format is not installed (ZSV_REQUIRE_CLANG_FORMAT=1)" "install clang-format (Debian/Ubuntu: apt install clang-format; macOS: brew install clang-format)"
-    step "clang-format: NOT GRADED (not installed; CI grades it)"
+    printf '  ! clang-format: NOT GRADED (not installed; CI grades it)\n'
     not_graded+=("clang-format")
     return
   fi
-  run_step clang-format clang-format --dry-run --Werror "$@"
+  start_step clang-format clang-format --dry-run --Werror "$@"
 }
 
-# The sanitizer flags and options of the `sanitizers` job in .github/workflows/ci.yml.
 ASAN_CFLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer -g -O1'
 ASAN_LDFLAGS='-fsanitize=address,undefined'
 
@@ -97,13 +203,15 @@ asan_instrumented() {
   [ -n "$so" ] && [ "$(nm -D "$so" | grep -c __asan_)" -gt 0 ]
 }
 
-asan_rspec() {
-  # Ruby itself is not instrumented, so the runtimes are preloaded. detect_leaks=0: ruby frees
-  # little at exit. use_sigaltstack=0: ruby installs its own signal stack.
+# with_asan <command…> — Ruby itself is not instrumented, so the runtimes are preloaded.
+# detect_leaks=0: ruby frees little at exit. use_sigaltstack=0: ruby installs its own signal stack.
+# detect_stack_use_after_return=0: that check moves locals to a heap stack Ruby's GC does not scan,
+# so it frees live objects and the VM crashes. The price: a pointer to a dead local goes unreported.
+with_asan() {
   LD_PRELOAD="$(gcc -print-file-name=libasan.so):$(gcc -print-file-name=libubsan.so)" \
-    ASAN_OPTIONS='detect_leaks=0:abort_on_error=1:strict_string_checks=1:use_sigaltstack=0' \
+    ASAN_OPTIONS='detect_leaks=0:abort_on_error=1:strict_string_checks=1:use_sigaltstack=0:detect_stack_use_after_return=0' \
     UBSAN_OPTIONS='print_stacktrace=1:halt_on_error=1' \
-    bundle exec rspec --format progress
+    "$@"
 }
 
 require_asan() {
@@ -115,45 +223,69 @@ require_asan() {
   command -v nm >/dev/null 2>&1 || env_missing "nm (binutils) is not on PATH" "apt install binutils"
 }
 
+# compile_and_rspec <rspec args…> — finishes the steps already started, then runs every spec file
+# against the fresh extension. A failed compile leaves a stale one, so nothing is graded on it.
+compile_and_rspec() {
+  start_step compile bundle exec rake compile
+  finish_steps
+  if printf '%s\n' "${failed[@]}" | grep -q '^compile|'; then
+    printf '  ✗ rspec: not run, the extension did not compile\n'
+    return
+  fi
+  mapfile -t spec_files < <(all_spec_files)
+  rspec_step rspec command "${spec_files[@]}" -- "$@"
+}
+
 use_ruby
 require_gems
 
 case "$mode" in
   full)
     require_toolchain
-    run_step guards bin/repo-guards
-    run_step rubocop bundle exec rubocop
+    lock_build
+    step "guards, rubocop, clang-format, compile; then rspec ($max_jobs jobs)"
+    start_step guards bin/repo-guards
+    start_step rubocop bundle exec rubocop
     mapfile -t c_files < <(all_c_files)
     clang_format_step "${c_files[@]}"
-    run_step compile bundle exec rake compile
-    run_step rspec bundle exec rspec --format progress
+    compile_and_rspec
     ;;
   fast)
     require_toolchain
-    run_step guards bin/repo-guards
+    lock_build
+    step "guards, lint on changed files, compile; then rspec without :slow ($max_jobs jobs)"
+    start_step guards bin/repo-guards
     mapfile -t ruby_files < <(changed_files "$RUBY_FILE_PATTERN")
     if [ "${#ruby_files[@]}" -gt 0 ]; then
-      run_step rubocop bundle exec rubocop --force-exclusion "${ruby_files[@]}"
+      start_step rubocop bundle exec rubocop --force-exclusion "${ruby_files[@]}"
     else
-      step "rubocop: no Ruby files changed against origin/main, skipped"
+      ok "rubocop: no Ruby files changed against origin/main, skipped"
     fi
     mapfile -t c_files < <(changed_files "$C_FILE_PATTERN")
     clang_format_step "${c_files[@]}"
-    run_step compile bundle exec rake compile
-    run_step rspec bundle exec rspec --format progress --tag '~slow'
+    compile_and_rspec --tag '~slow'
     ;;
   asan)
     require_toolchain
     require_asan
+    lock_build
+    step "clean ASan + UBSan build; ${*:-rspec} under it ($max_jobs jobs)"
     run_step clean bundle exec rake clean
     run_step compile-asan bundle exec rake compile -- "--with-cflags=$ASAN_CFLAGS" "--with-ldflags=$ASAN_LDFLAGS"
     if [ "${#failed[@]}" -eq 0 ]; then
       run_step instrumented asan_instrumented
-      [ "${#failed[@]}" -ne 0 ] || run_step rspec-asan asan_rspec
     fi
-    # Always leave the normal extension behind: an instrumented one aborts without LD_PRELOAD.
-    run_step clean-after bundle exec rake clean
-    run_step compile bundle exec rake compile
+    if [ "${#failed[@]}" -eq 0 ] && [ "$#" -gt 0 ]; then
+      run_step asan with_asan "$@"
+    elif [ "${#failed[@]}" -eq 0 ]; then
+      mapfile -t spec_files < <(all_spec_files)
+      rspec_step rspec-asan with_asan "${spec_files[@]}" --
+    fi
+    # Leave the normal extension behind: an instrumented one aborts without LD_PRELOAD.
+    if [ "${ZSV_KEEP_ASAN_BUILD:-}" != 1 ]; then
+      run_step clean-after bundle exec rake clean
+      run_step compile bundle exec rake compile
+    fi
     ;;
   files)
     ruby_files=()
@@ -168,9 +300,10 @@ case "$mode" in
     if [ "${#spec_files[@]}" -gt 0 ] && ! extension_built; then
       env_missing "the C extension is not compiled (lib/zsv/zsv.so is missing)" "bin/setup (or ask the agent that owns the build to compile)"
     fi
-    [ "${#ruby_files[@]}" -eq 0 ] || run_step rubocop bundle exec rubocop --force-exclusion "${ruby_files[@]}"
+    [ "${#ruby_files[@]}" -eq 0 ] || start_step rubocop bundle exec rubocop --force-exclusion "${ruby_files[@]}"
     [ "${#c_files[@]}" -eq 0 ] || clang_format_step "${c_files[@]}"
-    [ "${#spec_files[@]}" -eq 0 ] || run_step rspec bundle exec rspec --format progress "${spec_files[@]}"
+    finish_steps
+    [ "${#spec_files[@]}" -eq 0 ] || rspec_step rspec command "${spec_files[@]}" --
     ;;
 esac
 
@@ -178,7 +311,7 @@ graded_note=""
 [ "${#not_graded[@]}" -eq 0 ] || graded_note=" (NOT GRADED: ${not_graded[*]})"
 
 if [ "${#failed[@]}" -eq 0 ]; then
-  printf '\nbin/check %s: GREEN%s\n' "$mode" "$graded_note"
+  printf '\nbin/check %s: GREEN%s in %ss\n' "$mode" "$graded_note" "$SECONDS"
   exit 0
 fi
 
@@ -189,8 +322,13 @@ for entry in "${failed[@]}"; do
   rerun="$command"
   # .rspec_status records the last run, so rspec can rerun just the failures.
   [ "$name" != rspec ] || rerun='bundle exec rspec --only-failures'
-  case "$name" in instrumented | rspec-asan) rerun='bin/check asan   (the report above names the file and line; skill debug-gc)' ;; esac
-  printf '  ✗ %s\n      failing command: %s\n      rerun:           %s\n' "$name" "$command" "$rerun"
+  case "$name" in
+    instrumented | rspec-asan) rerun='bin/check asan   (the report above names the file and line; skill debug-gc)' ;;
+    asan) rerun="bin/check asan ${command#with_asan }   (skill debug-gc)" ;;
+  esac
+  printf '  ✗ %s\n' "$name"
+  [ "$rerun" = "$command" ] || printf '      failing command: %s\n' "$command"
+  printf '      rerun: %s\n' "$rerun"
 done
 printf '  rubocop: "bundle exec rubocop -a <file>" applies the safe autocorrections.\n'
 printf '  clang-format: "clang-format -i <file>" rewrites the file in place.\n'

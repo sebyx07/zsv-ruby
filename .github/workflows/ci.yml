@@ -12,8 +12,8 @@ name: CI
 #
 # Ruby floor: gemspec required_ruby_version (3.3; 3.2 reached EOL 2026-03).
 # Ruby head and zsv upstream (main + latest release) run monthly in canary.yml,
-# the precompiled platform gems in native-gems.yml (release + canary), and
-# benchmarks in benchmark.yml; none of them is part of "CI OK".
+# with a long fuzz run; the precompiled platform gems in native-gems.yml (release +
+# canary); benchmarks in benchmark.yml. None of them is part of "CI OK".
 #
 # Cost shape: a change that touches only prose (`*.md`, `docs/`) skips the
 # compile/test jobs (the `changes` job decides; "CI OK" still reports). A pull
@@ -104,7 +104,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -128,12 +128,12 @@ jobs:
         # The second list of each pair is the supported set; a pull request
         # runs the first (see "Cost shape" above).
         os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-24.04", "ubuntu-24.04-arm"]' || '["ubuntu-24.04", "ubuntu-24.04-arm", "macos-latest", "macos-15-intel"]') }}
-        ruby: ${{ fromJSON(github.event_name == 'pull_request' && '["3.3", "4.0"]' || '["3.3", "3.4", "4.0"]') }}
+        ruby: ${{ fromJSON(github.event_name == 'pull_request' && '["3.3", "4.1"]' || '["3.3", "3.4", "4.0", "4.1"]') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: ${{ matrix.ruby }}
           bundler-cache: true
@@ -153,14 +153,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
       # Clean ASan + UBSan rebuild, the instrumentation check, RSpec with the
-      # sanitizer runtimes preloaded, then the normal build restored: the same
-      # recipe agents run locally before a C change.
+      # sanitizer runtimes preloaded: the recipe agents run locally before a C change.
       - name: bin/check asan
+        env:
+          ZSV_KEEP_ASAN_BUILD: '1' # the runner is thrown away
         run: bin/check asan
 
   package:
@@ -173,7 +174,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true

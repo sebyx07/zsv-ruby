@@ -13,7 +13,7 @@ gem 'zsv'
 bundle install   # or: gem install zsv
 ```
 
-Needs Ruby 3.3 or newer. The gem builds a C extension when no precompiled one matches your platform, which takes a C compiler and `make`.
+The Ruby floor is `required_ruby_version` in [`zsv.gemspec`](../zsv.gemspec). The gem builds a C extension when no precompiled one matches your platform, which takes a C compiler and `make`.
 
 ## Read a file
 
@@ -85,6 +85,7 @@ end                # closed here
 ZSV.foreach("data.tsv", col_sep: "\t") { |row| ... }
 ZSV.foreach("report.csv", skip_lines: 2, headers: true) { |row| ... }  # drop 2 leading rows
 ZSV.read("data.csv", headers: %w[id name age])                         # names for a file without a header row
+ZSV.foreach("wide.csv", headers: true, columns: %w[id email]) { |row| ... }  # only these fields
 ZSV.read("latin1.csv", encoding: "ISO-8859-1")
 ```
 
@@ -96,7 +97,7 @@ Most reading code works after replacing `CSV.` with `ZSV.`. What to check:
 
 - Empty unquoted fields are `""`, not `nil`.
 - Rows are plain `Array`s and `Hash`es of frozen Strings, not `CSV::Row` / `CSV::Table`.
-- Malformed quoting does not raise by default. Pass `liberal_parsing: false` to get `ZSV::MalformedCSVError` with `CSV`'s messages and line numbers:
+- Malformed quoting does not raise by default. Pass `liberal_parsing: false` to get `ZSV::MalformedCSVError` with `CSV`'s messages and line numbers, raised on reaching the bad row:
 
   ```ruby
   ZSV.parse(%(a,b\n1,x"y\n), liberal_parsing: false)
@@ -113,7 +114,7 @@ Every difference is listed in the [API reference](API_REFERENCE.md#differences-f
 git clone https://github.com/sebyx07/zsv-ruby.git
 cd zsv-ruby
 bin/setup                              # Ruby, gems, C extension
-bundle exec rspec                      # tests
+bin/check                              # lint, compile and the full suite: what CI runs
 bundle exec ruby examples/basic_usage.rb
 bundle exec rake bench                 # benchmarks against CSV
 ```

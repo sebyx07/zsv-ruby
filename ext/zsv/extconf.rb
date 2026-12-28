@@ -64,6 +64,12 @@ def build_env
   env.compact
 end
 
+def write_compiler(path, command)
+  File.write(path, "#!/bin/sh\nexec #{command} \"$@\"\n")
+  File.chmod(0o755, path)
+  path
+end
+
 def run!(env, *cmd)
   puts "#{env.map { |k, v| "#{k}=#{v.shellescape}" }.join(' ')} #{cmd.shelljoin}"
   system(env, *cmd) or abort("zsv build failed: #{cmd.shelljoin}")
@@ -75,6 +81,9 @@ def build_zsv(source_dir, build_dir)
   FileUtils.rm_rf(build_dir)
   FileUtils.cp_r(source_dir, build_dir)
   env = build_env
+  # `basename $CC` in zsv's Makefile and `"$CC" --version` in its configure need a CC of one word;
+  # Ruby's is often several ("gcc -m64 -std=gnu17", "ccache cc"), so zsv gets a script that runs it.
+  env['CC'] = write_compiler(File.join(build_dir, 'cc'), env.fetch('CC'))
   Dir.chdir(build_dir) do
     run!(env, './configure', *configure_args)
     run!(env, find_executable('gmake') || 'make', '-C', 'src', 'build', "VERSION=#{ZSVUpstream.version}")
@@ -101,8 +110,5 @@ if RUBY_PLATFORM.include?('darwin')
 elsif RUBY_PLATFORM.include?('linux')
   $LIBS << ' -lpthread -lm'
 end
-
-# Ruby 3.2+ hash capacity preallocation
-have_func('rb_hash_new_capa')
 
 create_makefile('zsv/zsv')

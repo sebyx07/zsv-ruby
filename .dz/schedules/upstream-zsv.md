@@ -1,6 +1,6 @@
 # Brief: follow upstream zsv
 
-Monthly, the first Monday (UTC days 1-7) at 05:00 UTC, fired by `schedules: upstream-zsv` in `.dz/maintainer/maintainer.yml` as a devops task (`mode: devops`: a shell on a checkout, at most one pull request). Also run on demand by `.dz/schedules/security-release.md`.
+Monthly, the first Monday (UTC days 1-7) at 05:00 UTC, fired by `schedules: upstream-zsv` in `.dz/maintainer/maintainer.yml` as a devops task (`mode: devops`: a shell on a checkout, at most one pull request).
 
 zsv-ruby wraps the zsv C library (`liquidaty/zsv`) and **gem X.Y.Z ships zsv X.Y.Z**. The source is vendored at `ext/zsv/vendor/zsv` and pinned (version + tarball SHA-256) in `ext/zsv/ZSV_UPSTREAM`. This task keeps the pin on upstream's latest release. It never bumps `lib/zsv/version.rb`: the weekly `release-due` checkup cuts gem X.Y.Z after this PR merges. Read `CLAUDE.md`, `ext/CLAUDE.md` and skill `upgrade-zsv` first.
 
@@ -48,7 +48,6 @@ Read every intermediate release's notes too (`gh release list -R liquidaty/zsv -
 ```bash
 git fetch origin && git checkout -B chore/zsv-"$new" origin/main
 bin/check                                   # must be green before the bump, or stop: row main-not-green
-bundle exec rake bench 2>&1 | tee tmp/bench-before.txt
 ```
 
 ## 4. Bump and re-vendor
@@ -67,24 +66,26 @@ Never edit a file under `ext/zsv/vendor/` and never type a hash by hand. A hash 
 ```bash
 bundle exec rake clean && bin/check   # full gate on a clean build: guards, lint, compile, the whole suite
 bin/check asan                        # the suite under AddressSanitizer + UBSan, then restores the normal build (Linux; exit 75 elsewhere: CI's sanitizer job grades it)
-bundle exec rake bench 2>&1 | tee tmp/bench-after.txt
+bin/fuzz                              # random input: rows and errors against CSV
+bin/bench origin/main                 # the new zsv against the pinned one
 ```
 
+- Workarounds: `grep -n 'zsv [0-9]' ext/zsv/*.c ext/zsv/*.h` lists the code that exists only because of a bug in the zsv it names. For each, check whether `$new` fixed it: delete the workaround, run its spec and `bin/fuzz --seconds 600`. Green → it stays deleted, in this PR. Red → restore it and update the version it names.
 - Compile errors or new warnings in `ext/zsv/*.c`: adapt our C when the change is mechanical (§2), with a spec for anything behavioural. Our C only; the fix is never a patch to the vendored tree.
-- A failing parity spec means upstream changed parse results: that is §6, not a spec to rewrite.
+- A failing parity spec or fuzz case means upstream changed parse results: that is §6, not a spec to rewrite.
 - Any sanitizer report is a blocker: fix it when it is in our C; when it is inside zsv, §6 with the report, and an upstream issue.
-- Benchmarks: compare every row of before and after, twice if a row moves more than 10 %. A reproduced slowdown over 10 % does not ship silently: §6.
+- Benchmarks: run `bin/bench` twice if a row moves more than 10 %. A reproduced slowdown over 10 % does not ship silently: §6.
 
 ## 6. Breaking or unprovable → an issue, not a PR
 
-File one issue titled `zsv <new> upgrade needs the owner: <summary>` (skip if one is open) with: the upstream release URL, the compare URL, which rule of §2 or §5 fired, the failing output (spec diff, sanitizer report, both benchmark tables), and what a fix would take. Push nothing. End the run with `no upgrade PR: <reason>`.
+File one issue titled `zsv <new> upgrade needs the owner: <summary>` (skip if one is open) with: the upstream release URL, the compare URL, which rule of §2 or §5 fired, the failing output (spec diff, sanitizer report, benchmark table), and what a fix would take. Push nothing. End the run with `no upgrade PR: <reason>`.
 
 ## 7. Ship one PR
 
 - `CHANGELOG.md`, under `## [Unreleased]` → `### Changed`: `Upgraded the vendored zsv C library from <old> to <new>` with the upstream release link, plus one line per change a user of this gem can observe.
 - `git grep -n -F "$old" -- ':!CHANGELOG.md' ':!ext/zsv/vendor'`: fix docs that name the zsv version (not `lib/zsv/version.rb`).
 - Commit only: `ext/zsv/ZSV_UPSTREAM`, `ext/zsv/vendor/zsv/**`, `CHANGELOG.md`, the docs lines, and our C + specs if §5 needed them. Stage by path. Nothing under `.github/`, `.dz/`, `bin/`.
-- Title exactly `chore: zsv <new>` (the `release-due` checkup finds it by that title). Body: upstream release and compare URLs; the SHA-256 and that both downloads matched; the list of zsv symbols this gem uses whose declaration changed, or "none"; `bin/check` and `bin/check asan` results; the before and after benchmark tables with Ruby version and CPU; what you could not verify, stated as missing.
+- Title exactly `chore: zsv <new>` (the `release-due` checkup finds it by that title). Body: upstream release and compare URLs; the SHA-256 and that both downloads matched; the list of zsv symbols this gem uses whose declaration changed, or "none"; `bin/check`, `bin/check asan` and `bin/fuzz` results; the `bin/bench` table with Ruby version and CPU; what you could not verify, stated as missing.
 
 It merges on green (`CI OK`) like any PR. Do not open a release PR here.
 

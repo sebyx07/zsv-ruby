@@ -34,6 +34,9 @@ cause in the log (`gh run view <id> --log-failed`).
 - zsv upstream `main` broke the build or the suite: that is a preview of the next zsv release. Do not
   work around it with shims; if no open issue names it, file `zsv main breaks zsv-ruby: <summary>` with
   the log, and report it upstream at `liquidaty/zsv` when the regression is theirs.
+- A fuzz job is red: its log prints the seed and the smallest input that fails. Reproduce it with
+  `bin/fuzz --seed <seed>`, turn the input into a spec, fix it. It outranks everything else in §5:
+  a wrong row in the released gem was found this way.
 - No run younger than 7 days: start one (`gh workflow run canary.yml`) and read it before §5.
 
 ## 2. Ruby releases
@@ -41,7 +44,9 @@ cause in the log (`gh run view <id> --log-failed`).
 `https://www.ruby-lang.org/en/downloads/releases/` and `https://www.ruby-lang.org/en/downloads/branches/`
 against the matrix in `.github/workflows/ci.yml`, `.ruby-version` and `required_ruby_version` in
 `zsv.gemspec`. A new stable Ruby goes into the matrix and `.ruby-version` moves to the newest patch
-(`bin/setup && bin/check` after). An end-of-life Ruby leaves the matrix; raising the gemspec floor
+(`bin/setup && bin/check` after); what else a new minor needs is in `.github/CLAUDE.md`. Ruby ships
+its new minor on 25 December: in January this section comes before every other. An end-of-life Ruby
+leaves the matrix; raising the gemspec floor
 is breaking and escalates. Never copy the list into docs.
 
 ## 3. Memory safety sweep
@@ -61,7 +66,8 @@ GC-stress spec is a gap worth closing even with no finding.
 ## 4. Parity with CSV
 
 For each option `docs/API_REFERENCE.md` lists as compatible, the parity specs compare `ZSV` rows
-with `CSV`'s for the same input. Extend the inputs where they are thin: empty fields, quoted
+with `CSV`'s for the same input, and `bin/fuzz` compares them on random input: run
+`bin/fuzz --seconds 600`. Extend the inputs where they are thin: empty fields, quoted
 delimiters and newlines, escaped quotes, CRLF and lone CR, a BOM, ragged rows, duplicate and empty
 headers, no trailing newline, an empty file, a field larger than the read buffer. A difference is
 a bug to fix, or a documented difference to add to `docs/API_REFERENCE.md` and `llms.txt` when it
@@ -73,8 +79,8 @@ is zsv's by design. Never "fix" parity by patching the vendored tree.
 2. Correctness and safety: open issues labelled `bug` with a reproduction. Every fix comes with a spec.
 3. Performance: `bundle exec rake bench` on `main`, compared with the last `benchmark.yml` run on
    `main` (`gh run list --workflow benchmark.yml --branch main --limit 2`). A row more than 10 %
-   slower, reproduced twice, is a regression to bisect. An optimisation ships only with before and
-   after numbers from the same machine in the PR body.
+   slower, reproduced twice, is a regression to bisect (`bin/bench <ref>` compares this tree with
+   another commit). An optimisation ships only with its `bin/bench origin/main` table in the PR body.
 4. Docs drift: every claim in `README.md`, `CLAUDE.md`, `ext/CLAUDE.md`, `llms.txt` and `docs/`
    still matches the code: method names and signatures, option names and defaults, error classes,
    the zsv version, commands. README carries no speedup number that the latest benchmark run does

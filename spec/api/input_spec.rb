@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require_relative 'csv_compat_helper'
+require 'open3'
 require 'pathname'
 require 'stringio'
+require 'tmpdir'
 
 RSpec.describe 'ZSV input and enumeration' do
   let(:data) { "a,b\n1,2\n3,4\n" }
@@ -57,6 +59,38 @@ RSpec.describe 'ZSV input and enumeration' do
         io.rewind
 
         expect(ZSV.new(io).read.flatten.map(&:encoding)).to eq(expected)
+      end
+    end
+
+    it 'takes a String with bytes invalid in its encoding as data' do
+      expect(ZSV.new("\xFF\n").read).to eq([["\xFF"]])
+      expect(ZSV.new("\xFF,b").read).to eq([["\xFF", 'b']])
+      expect(ZSV.new("a\n".encode(Encoding::UTF_16LE)).read).to eq([['a']])
+    end
+
+    it 'refuses an IO in an encoding whose separators it cannot find' do
+      io = StringIO.new("a,b\n".encode(Encoding::UTF_16LE))
+
+      expect { ZSV.new(io) }.to raise_error(ArgumentError, /must be ASCII-compatible for files and IOs, got UTF-16LE/)
+    end
+
+    it 'drops a BOM that arrives in pieces' do
+      [1, 2, 3].each do |piece|
+        io = StringIO.new("\xEF\xBB\xBFa,b\n")
+        io.define_singleton_method(:read) { |size| super([size, piece].min) }
+
+        expect(ZSV.new(io).read).to eq([%w[a b]])
+      end
+    end
+
+    it 'yields the rows of an interactive IO as they arrive' do
+      IO.pipe do |reader, writer|
+        interactive = Object.new
+        interactive.define_singleton_method(:read) { |size| reader.readpartial(size) }
+        parser = ZSV.new(interactive)
+        writer.write("a,b\n1,")
+
+        expect(parser.shift).to eq(%w[a b])
       end
     end
 
@@ -228,22 +262,39 @@ RSpec.describe 'ZSV input and enumeration' do
       expect(parser.each_row { |row| row }).to equal(parser)
     end
 
-    it 'reads a Pathname given to #initialize as a path, not as an IO' do
-      with_csv_file(data) do |path|
-        parser = ZSV::Parser.allocate
-        parser.send(:initialize, Pathname(path))
-
-        expect(parser.read).to eq(rows)
-      ensure
-        parser&.close
-      end
+    it 'reads a Pathname as a path, not as an IO' do
+      with_csv_file(data) { |path| expect(ZSV::Parser.new(Pathname(path)).read).to eq(rows) }
     end
 
-    it 'refuses a second #initialize, even after a failed one' do
-      parser = ZSV::Parser.allocate
+    it 'cannot exist without a source' do
+      expect { ZSV::Parser.allocate }.to raise_error(TypeError, /allocator undefined/)
+      expect { ZSV.new(data).dup }.to raise_error(TypeError, /allocator undefined/)
+    end
 
-      expect { parser.send(:initialize, 'missing.csv') }.to raise_error(Errno::ENOENT)
-      expect { parser.send(:initialize, data) }.to raise_error(RuntimeError, /already initialized/)
+    it 'is closed when its construction failed' do
+      GC.start
+      GC.disable
+      known = ObjectSpace.each_object(ZSV::Parser).to_a
+      expect { ZSV::Parser.from_path('missing.csv') }.to raise_error(Errno::ENOENT)
+      failed = ObjectSpace.each_object(ZSV::Parser).reject { |parser| known.any? { |other| other.equal?(parser) } }
+
+      expect(failed.size).to eq(1)
+      expect(failed.first).to be_closed
+      expect(failed.first.shift).to be_nil
+      expect(failed.first.read).to eq([])
+      expect { failed.first.rewind }.to raise_error(IOError)
+    ensure
+      GC.enable
+    end
+
+    it 'returns a row as soon as an IO has it, without waiting for bytes that cannot be a byte order mark' do
+      { "a\n" => ['a'], "\n" => [] }.each do |first, row|
+        chunks = [first]
+        io = Object.new
+        io.define_singleton_method(:read) { |_size| chunks.shift || raise('waiting for more input') }
+
+        expect(ZSV.new(io).shift).to eq(row)
+      end
     end
 
     it 'supports each_with_index, each.with_index and lazy' do
@@ -365,6 +416,45 @@ RSpec.describe 'ZSV input and enumeration' do
       expect(parser).not_to be_closed
       expect(parser.read).to eq(rows)
       parser.close
+    end
+
+    it 'keeps the given headers when the caller changes its Array' do
+      headers = %w[x y]
+      parser = ZSV.new(data, headers: headers, columns: %w[y])
+      first = parser.read
+      headers.clear
+      parser.rewind
+
+      expect(parser.read).to eq(first)
+    end
+
+    it 'reads on after a signal interrupts a blocked read of a named pipe' do
+      script = <<~'RUBY'
+        require 'zsv'
+        path = ARGV.fetch(0)
+        File.mkfifo(path)
+        handled = 0
+        trap('USR1') { handled += 1 }
+        reader = Process.pid
+        writer = fork do
+          File.open(path, 'w') do |pipe|
+            pipe << "a,b\n"
+            pipe.flush
+            3.times { sleep 0.05; Process.kill('USR1', reader) }
+            sleep 0.05
+            pipe << "1,2\n"
+          end
+          exit!(0)
+        end
+        rows = ZSV.read(path, liberal_parsing: false)
+        Process.wait(writer)
+        p rows, handled.positive?
+      RUBY
+      Dir.mktmpdir('zsv-signal') do |dir|
+        lib = File.expand_path('../../lib', __dir__)
+        output, status = Open3.capture2e(RbConfig.ruby, "-I#{lib}", '-e', script, File.join(dir, 'pipe'))
+        expect([output, status.success?]).to eq([%([["a", "b"], ["1", "2"]]\ntrue\n), true])
+      end
     end
 
     it 'exposes the headers once the first row is read' do

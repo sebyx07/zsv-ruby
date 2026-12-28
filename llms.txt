@@ -9,12 +9,13 @@ Install: `gem 'zsv'`, `require 'zsv'`. CRuby only (floor: `required_ruby_version
 1. Rows are `Array<String>`; with `headers:` they are plain `Hash`es (`row['name']`), never `CSV::Row`. Do not call `CSV::Row` / `CSV::Table` methods (`row.fields`, `row.to_h`, `table.by_col`) on them.
 2. An empty unquoted field is `""`, not `nil`. Code ported from `CSV` that tests `field.nil?` must test `field.empty?`. A row shorter than the headers has `nil` for the missing keys.
 3. Field Strings are frozen. `field.strip!`, `field << x`, `field.force_encoding` raise `FrozenError`: use the non-bang form or `+field`.
-4. The default is lenient: malformed input never raises. Pass `liberal_parsing: false` when the input must be valid CSV (it raises `ZSV::MalformedCSVError` like `CSV`, before any row is yielded).
+4. The default is lenient: malformed quoting never raises (a row over `max_row_size` or `max_columns` does). Pass `liberal_parsing: false` when the input must be valid CSV: it raises `ZSV::MalformedCSVError`, or `ZSV::InvalidEncodingError` for bytes invalid in the encoding, on reaching the bad row, like `CSV`, after the rows before it were yielded. To act on nothing unless the whole file is valid, read it first: `ZSV.read(path, liberal_parsing: false)`.
 5. Stream large files with `ZSV.foreach(path) { |row| }`. `ZSV.read` / `ZSV.parse` hold every row in memory.
-6. Unsupported options raise `ArgumentError` (`converters`, `header_converters`, `skip_blanks`, `strip`, `nil_value`, `return_headers`, custom `quote_char` or `row_sep`, a multi-character `col_sep`). Do not rescue it: convert values in Ruby (`row['age'].to_i`), or use `CSV` for that file.
-7. To write CSV, use Ruby's `CSV`. `ZSV.open(path, 'w')` raises `ArgumentError`.
-8. Close what you open: use the block forms (`ZSV.foreach`, `ZSV.open(path) { |csv| }`), or `parser.close` in `ensure`.
-9. Do not quote a speedup figure for this gem from memory. Numbers depend on data shape and CPU; run `bundle exec rake bench` in the repo or read the latest "Benchmarks" workflow run.
+6. When you need a few fields of a wide file, pass `columns: %w[id email]` (or indexes): the others never become Strings.
+7. Unsupported options raise `ArgumentError` (`converters`, `header_converters`, `skip_blanks`, `strip`, `nil_value`, `return_headers`, custom `quote_char` or `row_sep`, a multi-character `col_sep`). Do not rescue it: convert values in Ruby (`row['age'].to_i`), or use `CSV` for that file.
+8. To write CSV, use Ruby's `CSV`. `ZSV.open(path, 'w')` raises `ArgumentError`.
+9. Close what you open: use the block forms (`ZSV.foreach`, `ZSV.open(path) { |csv| }`), or `parser.close` in `ensure`.
+10. Do not quote a speedup figure for this gem from memory. Numbers depend on data shape and CPU; run `bundle exec rake bench` in the repo or read the latest "Benchmarks" workflow run.
 
 ## API
 
@@ -38,7 +39,7 @@ ZSV::Parser.from_path(path, **options)              # always a path
 parser.shift        # => next row, or nil at the end (and after close)
 parser.each { |row| }   # => self; without a block an Enumerator. Alias: each_row
 parser.read         # => remaining rows. Alias: to_a
-parser.headers      # => Array of header names, or nil (no headers, or headers: true before the first row was read)
+parser.headers      # => Array of all header names, or nil (no headers, or headers: true before the first row was read)
 parser.rewind       # back to the first row
 parser.close        # => nil; idempotent
 parser.closed?
@@ -55,15 +56,16 @@ All methods take the same keyword options. Anything else raises `ArgumentError`.
 | Option | Default | Accepts |
 |---|---|---|
 | `headers` | `false` | `true` (or `:first_row`): the first row names the fields. An `Array`, or a String holding one CSV line: your own names, and the first row is data |
-| `col_sep` | `","` | one ASCII character, not `"` or a line ending |
+| `col_sep` | `","` | one ASCII character, not `"`, a line ending or NUL |
+| `columns` | all | ZSV only. Non-empty Array without duplicates: header names (need `headers:`) and/or 0-based Integer indexes. Rows hold only these fields, in this order; a field the row lacks is `nil`; a blank line is still `[]`. An index is keyed by its header. Unknown column: `ArgumentError` with your own headers, `ZSV::Error` when the header row is in the data |
 | `skip_lines` | `0` | non-negative Integer: number of leading rows to drop (before the header row). Not a pattern |
-| `liberal_parsing` | lenient | `false`: validate like `CSV` and raise `ZSV::MalformedCSVError` / `ZSV::InvalidEncodingError`. `true` or unset: never raise on malformed quoting |
+| `liberal_parsing` | lenient | `false`: validate like `CSV` while reading, and raise `ZSV::MalformedCSVError` / `ZSV::InvalidEncodingError` on reaching the bad row. `true` or unset: never raise on malformed quoting |
 | `encoding` | the String's encoding for `parse`; UTF-8 for files | an `Encoding` or its name (`'bom|utf-8'` accepted). Labels the fields; never transcodes. Files need an ASCII-compatible encoding |
 | `quote_char` | `'"'` | only `'"'` |
 | `row_sep` | `:auto` | `:auto`, `"\n"`, `"\r\n"`, `"\r"`: line endings are always auto-detected |
 | `max_columns` | 1024 | Integer: a wider row raises `ZSV::MalformedCSVError` (zsv would otherwise drop the extra fields) |
-| `max_row_size` | 262144 | Integer, bytes (raw, without the line ending): a longer row raises `ZSV::MalformedCSVError` with its line number, never returned cut short. Set it above the longest row for data with very long fields; the buffer grows to hold it |
-| `buffer_size` | 262144 | positive Integer, bytes read per chunk. Does not change results |
+| `max_row_size` | 262144 | Integer, bytes (raw, without the line ending): a longer row raises `ZSV::MalformedCSVError` with its line number, never returned cut short. Set it above the longest row for data with very long fields; memory grows to hold it |
+| `buffer_size` | 32768 | positive Integer, bytes read from the source at a time (more in the middle of a longer row). Does not change results |
 
 ## Differences from Ruby's CSV
 
@@ -73,17 +75,18 @@ Rows are compared with `CSV`'s in the test suite; these differences are intended
 - Empty unquoted field: `""` (CSV: `nil`). Empty quoted field: `""` in both.
 - Blank line: `[]`, as in `CSV`.
 - With headers: `Hash` rows; duplicate header names keep the first value (like `CSV::Row#to_h`); fields beyond the header row are keyed by their Integer column index (CSV: under `nil`).
-- `liberal_parsing: false` raises before the first row is yielded (CSV: on reaching the bad row).
 - `shift` / `each` on a closed parser return `nil` / no rows (CSV: `IOError`).
-- Fields are frozen Strings.
+- Fields are frozen Strings. Equal short fields may be the same object.
+- Blank lines before the header row are skipped (CSV: the first one is the header row).
 - A leading UTF-8 BOM is always stripped.
 - `col_sep` one ASCII character; `quote_char` only `"`; `row_sep` auto only; `skip_lines` is a count; `encoding` does not transcode.
+- `col_sep` is matched as a byte: in Shift_JIS, Windows-31J, Big5, GBK or GB18030 a character whose second byte is the `col_sep` (`|`, `\`) is split. `,`, `;` and tab are safe; otherwise convert to UTF-8 first.
 - No converters, no `CSV::Table`, no writing, no `unconverted_fields`, no `field_size_limit` (use `max_row_size` / `max_columns`).
 
 ## Errors
 
-- `ZSV::Error < StandardError`: base class; also raised when a parser is used from inside its own callback or from two threads at once.
-- `ZSV::MalformedCSVError < ZSV::Error`: malformed input with `liberal_parsing: false` (message ends `in line N.`, `#line_number` / `#lineno`), a row wider than `max_columns` or longer than `max_row_size`.
+- `ZSV::Error < StandardError`: base class; also raised when a parser is used from inside its own callback or from two threads at once, and when `columns` names a header the data does not have.
+- `ZSV::MalformedCSVError < ZSV::Error`: malformed input with `liberal_parsing: false` (message ends `in line N.`, `#line_number` / `#lineno`), a row wider than `max_columns` or longer than `max_row_size`. The rows before the bad one are returned first.
 - `ZSV::InvalidEncodingError < ZSV::Error`: bytes invalid in the encoding, with `liberal_parsing: false`.
 - `ArgumentError`: unknown or unsupported option or value, a write mode. Raised before any file is opened.
 - `TypeError`: `ZSV.parse(non_string)`, an unsupported source object.
@@ -100,6 +103,10 @@ end
 # Batches
 ZSV.foreach('big.csv', headers: true).each_slice(1_000) { |rows| Model.insert_all(rows) }
 
+# Some of the columns
+ZSV.foreach('users.csv', headers: true, columns: %w[id email]) { |row| }   # => {"id" => ..., "email" => ...}
+ZSV.foreach('data.csv', columns: [0, 3]) { |first, fourth| }
+
 # TSV
 ZSV.read('data.tsv', col_sep: "\t")
 
@@ -108,8 +115,8 @@ ZSV.foreach('report.csv', skip_lines: 2, headers: true) { |row| }
 
 # Reject malformed files
 begin
-  ZSV.foreach(path, liberal_parsing: false) { |row| }
-rescue ZSV::MalformedCSVError => e
+  rows = ZSV.read(path, liberal_parsing: false)   # all rows or an error; foreach yields the rows before the bad one
+rescue ZSV::MalformedCSVError, ZSV::InvalidEncodingError => e
   warn "bad CSV at line #{e.line_number}: #{e.message}"
 end
 
@@ -133,4 +140,4 @@ ZSV.foreach(path) { |row| row.map { |f| f.empty? ? nil : f } }   # note: also ma
 
 ## Working on the gem itself
 
-Agent instructions: `CLAUDE.md` (invariants, commands, release lane) and `ext/CLAUDE.md` (C extension rules). Gate: `bin/setup`, then `bin/check`; C changes also `bin/check asan`.
+Agent instructions: `CLAUDE.md` (invariants, commands, release lane) and `ext/CLAUDE.md` (C extension rules). Gate: `bin/setup`, then `bin/check`; C changes also `bin/check asan`; parsing changes also `bin/fuzz`.

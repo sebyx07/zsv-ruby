@@ -12,6 +12,77 @@ under **Changed — breaking**, with what to do before upgrading.
 
 ## [Unreleased]
 
+### Added
+- `columns:` returns only the named fields, in the order given:
+  `ZSV.foreach(path, headers: true, columns: %w[id email])`, or by 0-based
+  index with or without headers (`columns: [0, 3]`). The other fields are
+  scanned but never become Ruby Strings. A header the data does not have
+  raises. `CSV` has no such option.
+- Precompiled gems include Ruby 4.1.
+
+### Changed — breaking, read before upgrading
+- **`liberal_parsing: false` raises on reaching the malformed row, as `CSV`
+  does.** The whole input used to be checked before the first row, so
+  `ZSV.foreach` yielded nothing for a malformed file and `ZSV.open` and
+  `ZSV::Parser.new` raised themselves. Now the rows before the bad one are
+  returned first, and opening a malformed file succeeds. Upgrade: if your
+  block must not run unless the whole file is valid, read it first
+  (`ZSV.read(path, liberal_parsing: false).each { ... }`), or undo the work in
+  your `rescue`. `ZSV.read` and `ZSV.parse` still return every row or raise.
+- **`ZSV::Parser.new` never calls a subclass's `#initialize`.** It used to for an
+  IO, but not for a String or a path. Upgrade: override `.new` instead.
+
+### Changed
+- `liberal_parsing: false` checks the input in C while it is read: one pass
+  over a file instead of two, and an IO is streamed instead of being read into
+  memory whole.
+- `buffer_size` is how much is read from the source at a time (more in the middle
+  of a longer row), and defaults to 32 KiB (was 256 KiB). How long a row can be is
+  still `max_row_size`.
+- An IO whose external encoding is UTF-16 or UTF-32 raises `ArgumentError`, as
+  documented. It used to be parsed as bytes and returned garbage.
+- `ZSV::Parser.allocate` and `#dup` raise `TypeError`: they made a parser with no
+  input.
+- Equal short fields may be the same frozen String object.
+
+### Fixed
+- Rows were lost before an error: when a row over `max_row_size` or
+  `max_columns` was read in the same chunk as good rows, `ZSV::MalformedCSVError`
+  was raised without returning them, and how many were lost depended on
+  `buffer_size`. Every row before the bad one is now returned first.
+- `liberal_parsing: false` hung on a named pipe or process substitution, because
+  it opened the path twice.
+- `liberal_parsing: false` reported line 1 for every error in input whose lines
+  end in a lone `\r`. The number is now the one `CSV` reports.
+- A last field with escaped quotes and no final newline gained a trailing quote:
+  the last field of `a,"x ""y"""` was `x "y""` instead of `x "y"`, and the last
+  field of `a,""""` was empty instead of `"`. This is a bug in zsv 1.4.4, worked
+  around here.
+- `headers: ""` takes the header names from the first row, as in `CSV`. The first
+  row was returned as data under Integer keys.
+- A signal handled with `trap` while a read of a named pipe was waiting raised
+  `Errno::EINTR` and ended the parse. The handler runs and the read goes on.
+- `col_sep: "\0"` was accepted and split on commas. It raises `ArgumentError`.
+- `#rewind` read the `headers:` Array again after the caller had changed it.
+- `ZSV::Parser.new` raised `ArgumentError` for a String with bytes invalid in its
+  encoding. It is parsed like any other String.
+- A UTF-8 byte order mark was kept in the first field when an IO's first read
+  returned fewer than 3 bytes.
+- Installing from source failed (`libzsv.a not found`) when the compiler Ruby was
+  built with has more than one flag, e.g. `CC="gcc -m64 -std=gnu17"`.
+- `require 'zsv'` would fail after a source install on RubyGems 4.2, which will no
+  longer copy built extensions into the gem's `lib/`.
+
+### Performance
+- Strict mode costs little more than the default mode: the check runs in C, on
+  the bytes as they are read.
+- Short values that repeat in a column are allocated once instead of once per row.
+- With `headers:` a row is inserted into its Hash in one call.
+- Files are read in smaller pieces, so fewer rows are alive at once and the
+  garbage collector has less to do.
+- `ZSV.parse` and `ZSV.parse_line` allocate a buffer the size of the String
+  instead of 256 KiB.
+
 ## [1.4.4.1] - 2026-12-21
 
 ### Fixed

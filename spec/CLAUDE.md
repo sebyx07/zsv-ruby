@@ -6,6 +6,7 @@ RSpec against the **compiled** extension in `lib/zsv/` (`spec_helper.rb` require
 |---|---|
 | `spec_helper.rb` | RSpec config (`.rspec_status` for `--only-failures`, no monkey patching), `with_csv_file(content) { |path| }` (a file in a temporary directory, removed after the block) |
 | `zsv_spec.rb` | Behaviour of the public API: module methods, `ZSV::Parser`, headers, options, errors, lifecycle |
+| `fuzz/` | The differential fuzzer behind `bin/fuzz` and its fixed-seed run (§ Fuzzer) |
 | `api/csv_compat_spec.rb`, `api/csv_compat_helper.rb` | Parity with Ruby's `CSV`: `csv_rows(data, **options)` is `CSV`'s own answer for the same input |
 
 ## Rules
@@ -19,3 +20,12 @@ RSpec against the **compiled** extension in `lib/zsv/` (`spec_helper.rb` require
 7. Specs hardcode inputs and build files with `with_csv_file`; they never read fixtures from outside the repo or the network, and never depend on example order.
 8. A crash cannot be asserted in-process. Reproduce it in a child (`ruby -Ilib -e …` through `Open3`) only when the test is that the child exits cleanly; otherwise the proof is `bin/check asan`.
 9. Performance is not asserted in specs (timing on shared runners is noise). It lives in `benchmark/` and the `benchmark.yml` run summaries.
+
+## Fuzzer
+
+`bin/fuzz [--seconds N] [--seed S] [--iterations N]` checks random CSV and random options against `CSV`; `fuzz/fuzz_spec.rb` replays a fixed set of cases in the suite. Run it after every change to parsing, options or limits (the owner of the build compiles first: it tests what is in `lib/zsv/`).
+
+- A failure prints a shrunk input as a command. Turn that into a spec in `api/` with `CSV`'s answer as the expected value, then fix the code.
+- `generator.rb` writes the input, `oracle.rb` is `CSV`'s answer in ZSV's documented shape, `properties.rb` is what must hold, `sources.rb` every way to feed ZSV.
+- An intended difference goes into `docs/API_REFERENCE.md` § Differences from CSV first; the adjustment in `oracle.rb` or `generator.rb` quotes that row. Never narrow the generator to hide a failure.
+- A new option: add it to `Generator#options`, and a property when `CSV` has no such option.

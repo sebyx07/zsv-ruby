@@ -81,6 +81,18 @@ ZSV.foreach('data.csv', headers: %w[id name email]) { |row| row['email'] }
 
 With headers each row is a plain `Hash`, not a `CSV::Row`.
 
+### Some of the columns
+
+```ruby
+# Only the named fields become Ruby Strings
+ZSV.foreach('users.csv', headers: true, columns: %w[id email]) { |row| row['email'] }
+
+# By 0-based index, with or without headers
+ZSV.foreach('data.csv', columns: [0, 3]) { |id, total| ... }
+```
+
+A name the header row does not have raises.
+
 ### A parser object
 
 ```ruby
@@ -106,8 +118,9 @@ The common ones; the complete list, with defaults and every accepted value, is i
 |---|---|
 | `headers` | `true`: the first row names the fields. An `Array` or a CSV line: your own names |
 | `col_sep` | Column separator, one ASCII character (`"\t"`, `";"`, `"|"`) |
+| `columns` | Return only these fields: header names or 0-based indexes. Not in `CSV` |
 | `skip_lines` | Number of leading rows to drop |
-| `liberal_parsing` | `false`: raise `ZSV::MalformedCSVError` on malformed input, as `CSV` does by default |
+| `liberal_parsing` | `false`: raise `ZSV::MalformedCSVError` on reaching a malformed row, as `CSV` does by default |
 | `encoding` | Encoding the returned Strings are labelled with (no transcoding) |
 
 ```ruby
@@ -118,7 +131,7 @@ An option the gem does not implement raises `ArgumentError`; nothing is silently
 
 ### Errors
 
-`ZSV::Error` is the base class. `ZSV::MalformedCSVError` and `ZSV::InvalidEncodingError` mirror `CSV`'s. A missing file raises the usual `Errno::ENOENT`.
+`ZSV::Error` is the base class. `ZSV::MalformedCSVError` and `ZSV::InvalidEncodingError` mirror `CSV`'s. Methods that give rows one at a time (`foreach`, `shift`, `each`) return every row before a bad one, then raise; `read` and `parse` return all rows or raise. A missing file raises the usual `Errno::ENOENT`.
 
 ## Differences from `CSV`
 
@@ -148,7 +161,7 @@ zsv scans input with SIMD instructions and the extension builds Ruby rows direct
 
 **Current numbers are produced by CI**: the [Benchmarks workflow](https://github.com/sebyx07/zsv-ruby/actions/workflows/benchmark.yml) runs on every push to `main` that changes the extension, the library or a benchmark, on x86_64 and arm64 Linux, and prints the full output in each run's summary, with the Ruby version and commit.
 
-As a guide, across the maintainers' runs of `bundle exec rake bench` on x86_64 Linux, `ZSV.foreach` has typically been 3 to 4 times faster than `CSV.foreach`: a little over 2x on very wide rows, up to about 11 to 12x on heavily quoted data. `liberal_parsing: false` adds a validation pass in Ruby and lands near 2x. ZSV makes about half the allocations and holds a parsed file in noticeably less memory. These are ranges from a few machines, not a promise: the CI summaries and your own run are the reference.
+What to expect: the gain over `CSV` is largest on quoted fields, on columns that repeat their values and with `columns:`.
 
 Reproduce it on your own data and hardware:
 
@@ -179,7 +192,7 @@ Both sides of every comparison do the same work on the same generated, fixed-see
   https://github.com/sebyx07/zsv-ruby/blob/main/llms.txt
   ```
 - **Working on this repo?** [`CLAUDE.md`](CLAUDE.md) is the agent-instructions file (`AGENTS.md` is a symlink to it): invariants, commands, code map, how to verify a change, the release lane. [`ext/CLAUDE.md`](ext/CLAUDE.md) holds the rules for the C extension.
-- **Claude Code**: commands in `.claude/commands/` (`/planx`, `/feature`, `/release`), skills in `.claude/skills/` (`verify-change`, `upgrade-zsv`, `debug-gc`), and a read-only reviewer subagent in `.claude/agents/` (`c-safety-reviewer`).
+- **Claude Code**: commands in `.claude/commands/` (`/planx`, `/feature`, `/bug-sweep`, `/release`), skills in `.claude/skills/` (`verify-change`, `upgrade-zsv`, `debug-gc`), and a read-only reviewer subagent in `.claude/agents/` (`c-safety-reviewer`).
 - **How the gem follows zsv**: once a month an agent runs `bin/zsv-upstream-check`; when zsv has a new release it reads the upstream changes, re-vendors the source, runs the suite, the sanitizers and the benchmarks before and after, and opens `chore: zsv X.Y.Z`. The next weekly release check then publishes gem `X.Y.Z`. The brief is [`.dz/schedules/upstream-zsv.md`](.dz/schedules/upstream-zsv.md).
 
 ## Development
@@ -189,6 +202,8 @@ bin/setup          # Ruby, gems, compile the extension (offline after the gems)
 bin/check          # the gate CI runs: repo guards, RuboCop, clang-format, compile, RSpec
 bin/check fast     # inner loop
 bin/check asan     # the suite under AddressSanitizer + UBSan (Linux)
+bin/fuzz           # random input and options, ZSV against CSV
+bin/bench <ref>    # this tree against another commit
 bin/console        # IRB with ZSV and CSV loaded
 ```
 

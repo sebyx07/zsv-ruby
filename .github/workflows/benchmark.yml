@@ -1,14 +1,16 @@
 name: Benchmarks
 
-# Runs benchmark/*_bench.rb (`rake bench`: ZSV against the CSV stdlib) on every
-# push to main that changes the extension, the library or a benchmark, and on demand, and writes the output into the job summary.
-# Numbers live in these run summaries, never in the docs. Not part of "CI OK";
-# a benchmark that crashes still fails its job. GitHub-hosted runners are noisy:
-# compare ratios within one run, not absolute numbers across runs.
+# On a push to main that changes the extension, the library or a benchmark, and on demand: `rake
+# bench`, ZSV against the CSV stdlib. On a pull request that changes them: `bin/bench`, the pull
+# request against its base. Both write to the job summary; numbers live there, never in the docs.
+# Not part of "CI OK": GitHub-hosted runners are noisy, so read ratios within one run, not absolute
+# numbers across runs. A benchmark that crashes still fails its job.
 on:
   push:
     branches: [main]
     paths: ['ext/**', 'lib/**', 'benchmark/**', 'Rakefile', 'Gemfile.lock', '.ruby-version', '.github/workflows/benchmark.yml']
+  pull_request:
+    paths: ['ext/**', 'lib/**', 'benchmark/**', 'bin/bench']
   workflow_dispatch:
 
 concurrency:
@@ -19,8 +21,28 @@ permissions:
   contents: read
 
 jobs:
+  compare:
+    name: Benchmarks / pull request against its base
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2 # the merge commit and its first parent, the base
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with:
+          ruby-version: .ruby-version
+          bundler-cache: true
+      - name: bin/bench
+        run: |
+          set -o pipefail
+          bin/bench 'HEAD^1' --markdown | tee -a "$GITHUB_STEP_SUMMARY"
+
   bench:
     name: Benchmarks / ${{ matrix.arch }}
+    if: github.event_name != 'pull_request'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -33,11 +55,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
       - name: rake bench
+        env:
+          BENCH_TIME: '3'
+          BENCH_WARMUP: '1'
         run: |
           set -o pipefail
           bundle exec rake bench 2>&1 | tee bench.txt

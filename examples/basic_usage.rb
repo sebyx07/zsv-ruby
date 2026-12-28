@@ -51,7 +51,11 @@ puts "Total rows: #{ZSV.open(path, &:count)}"
 puts "\n=== 7. An IO is read as rows are consumed ==="
 p ZSV.new(StringIO.new("a\tb\n1\t2\n"), col_sep: "\t").read
 
-puts "\n=== 8. Strict parsing raises like CSV ==="
+puts "\n=== 8. Only some of the columns ==="
+p ZSV.read(path, headers: true, columns: %w[email id])
+p ZSV.read(path, columns: [1])
+
+puts "\n=== 9. Strict parsing raises like CSV ==="
 begin
   ZSV.parse(%(a,b\n1,x"y\n), liberal_parsing: false)
 rescue ZSV::MalformedCSVError => e

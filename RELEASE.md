@@ -16,13 +16,15 @@ the release.
 
 ## Cutting a release
 
-1. Set `VERSION` in `lib/zsv/version.rb`.
+1. Set `VERSION` in `lib/zsv/version.rb`, then run `bundle install`. It writes the
+   new version into `Gemfile.lock`; commit that change too. CI installs from a
+   frozen lock and fails when the two differ.
 2. In `CHANGELOG.md`, rename the filled `## [Unreleased]` section to
    `## [<version>] - YYYY-MM-DD` and leave an empty `Unreleased` on top. That
    section's body becomes the GitHub Release notes verbatim, so write it for
    users. Check it: `.github/scripts/changelog-notes.sh <version>`.
 3. `bin/check`, then open the pull request titled `release: <version>` with only
-   the bump in it. Let `CI OK` go green, merge.
+   these three files in it. Let `CI OK` go green, merge.
 
 The `/release` command (`.claude/commands/release.md`) does these steps.
 

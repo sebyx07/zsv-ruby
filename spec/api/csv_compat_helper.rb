@@ -13,6 +13,23 @@ module CSVCompatHelper
     rows = CSV.parse(data, nil_value: '', **)
     rows.is_a?(CSV::Table) ? rows.map(&:to_h) : rows
   end
+
+  # Consumes +each+ of +source+: the rows it yielded and the error that ended it
+  def rows_then_error(source)
+    rows = []
+    error = nil
+    begin
+      source.each { |row| rows.push(row) }
+    rescue CSV::MalformedCSVError, ZSV::Error => e
+      error = e
+    end
+    [rows, error]
+  end
+
+  # CSV's rows before the malformed record, then its error
+  def csv_rows_then_error(data, **)
+    rows_then_error(CSV.new(data, nil_value: '', **))
+  end
 end
 
 RSpec.configure do |config|

@@ -50,7 +50,7 @@ Those paths are what `zsv.gemspec` ships (`lib/`, `ext/` with the vendored zsv s
 
 1. Re-check the window on fresh `main`; still needed, or stop. `gh run list --workflow ci.yml --branch main --event push --limit 1` must be `success`: nothing releases from a red `main`.
 2. `## [Unreleased]` empty (a Dependabot-only window)? Add a `### Changed` line per change that ships. Drop empty `###` headings from the released section. A zsv upgrade's line names both versions and links upstream's release notes.
-3. Set `VERSION = '<next>'` in `lib/zsv/version.rb`; move `## [Unreleased]` under `## [<next>] - <today>` (keep an empty `## [Unreleased]` above it). `RELEASE.md` is the source of truth for anything else the bump touches; follow it where it differs from this list.
+3. Set `VERSION = '<next>'` in `lib/zsv/version.rb` and run `bundle install`, which writes it into `Gemfile.lock` (commit both: CI fails on a lock that differs); move `## [Unreleased]` under `## [<next>] - <today>` (keep an empty `## [Unreleased]` above it). `RELEASE.md` is the source of truth for anything else the bump touches; follow it where it differs from this list.
 4. `git grep -n -F '<old version>' -- ':!CHANGELOG.md' ':!ext/zsv/vendor'`: fix what must follow the version (never the pin: it is already `<next>`'s base).
 5. `bin/setup && bin/check` green (exit 75 = the environment is missing, not a failure: fix the box), then `gem build zsv.gemspec` without warnings; delete the built `.gem`.
 6. One PR titled `release: <next>`, nothing else in it. It merges on green (`CI OK`) like any PR.

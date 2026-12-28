@@ -1,7 +1,7 @@
 name: Canary
 
 # Monthly look ahead: Ruby head, the zsv C library ahead of the pin (its newest
-# release and its main branch), and the precompiled platform gems. Not part of
+# release and its main branch), a long fuzz run, and the precompiled platform gems. Not part of
 # "CI OK", so an upstream break never blocks a pull request; the developerz.ai
 # monthly checkup reads the latest run and fixes what it finds (or pins the new
 # zsv with `rake "zsv:bump[X.Y.Z]"`) before a release ships it.
@@ -29,7 +29,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      # Newest gems on an unreleased Ruby: the locked ones may not build there.
+      - run: rm Gemfile.lock
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: head
           bundler-cache: true
@@ -52,7 +54,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
@@ -76,14 +78,46 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1.348.0
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
         with:
           ruby-version: .ruby-version
           bundler-cache: true
       - name: Vendor zsv main in place of the pin
         run: .github/scripts/vendor-zsv-ref.sh main
       - name: bin/check asan against it
+        env:
+          ZSV_KEEP_ASAN_BUILD: '1' # the runner is thrown away
         run: bin/check asan
+
+  # New random input every month, against CSV, on the normal build and on the sanitizer build. A
+  # failure prints the seed and the shrunk input; that seed goes into a spec with the fix.
+  fuzz:
+    name: Canary / fuzz · ${{ matrix.build }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [normal, sanitizers]
+    env:
+      BUILD: ${{ matrix.build }}
+      ZSV_KEEP_ASAN_BUILD: '1' # the runner is thrown away
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ruby/setup-ruby@34b365e1e32b15356c6b9ac5c747c8bcfc9ffd5b # v1.353.0
+        with:
+          ruby-version: .ruby-version
+          bundler-cache: true
+      - name: Fuzz for ten minutes
+        run: |
+          if [ "$BUILD" = sanitizers ]; then
+            bin/check asan bin/fuzz --seconds 600
+          else
+            bundle exec rake compile
+            bin/fuzz --seconds 600
+          fi
 
   native-gems:
     name: Canary / precompiled gems

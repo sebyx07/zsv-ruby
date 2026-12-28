@@ -42,7 +42,7 @@ rescue SystemCallError
 end
 
 def measure(path, work)
-  work.call(BenchSupport.dataset(:small)) # load the parser's code before measuring
+  work.call(BenchDatasets.path(:small)) # load the parser's code before measuring
   GC.start(full_mark: true, immediate_sweep: true)
   rss_before = peak_rss_kb
   allocated_before = GC.stat(:total_allocated_objects)
@@ -75,10 +75,10 @@ def measure_isolated(path, work)
   JSON.parse(output, symbolize_names: true)
 end
 
-path = BenchSupport.dataset(:plain)
+path = BenchDatasets.path(:plain)
 
 BenchSupport.print_environment
-puts BenchSupport.describe_dataset(:plain)
+puts BenchDatasets.describe(:plain)
 # Checked in a child as well: a fork inherits the high-water mark of its
 # parent, so the parent must not parse the dataset itself.
 checker = fork { exit!(BenchSupport.same_rows?(path) ? 0 : 1) }

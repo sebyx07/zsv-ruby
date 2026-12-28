@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Differential fuzzing: random CSV and random options, ZSV against Ruby's CSV (spec/fuzz/).
+# Never compiles: it tests the extension that is in lib/zsv/.
+#
+#   bin/fuzz [--seconds N] [--seed S] [--iterations N]
+#
+#   --seconds N      stop after N seconds (default 10)
+#   --seed S         first case (default random). Case S+1 follows S, so a seed replays its case
+#   --iterations N   run exactly N cases instead of stopping on the clock
+#
+# Prints the seed first. On a divergence it prints the property that broke and a shrunk input as
+# a command that reproduces it. On a crash it prints the seed of the input that crashed.
+#
+# Exit: 0 no divergence · 1 a divergence, or a crash · 2 bad arguments · 75 environment missing.
+set -uo pipefail
+# shellcheck source-path=SCRIPTDIR source=_dx.sh
+source "$(dirname "${BASH_SOURCE[0]}")/_dx.sh"
+cd "$ROOT" || exit 1
+
+case "${1:-}" in -h | --help) sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+
+use_ruby
+require_gems
+extension_built || env_missing "the C extension is not compiled (lib/zsv/zsv.so is missing)" "bin/setup"
+
+ZSV_FUZZ_PROGRESS="$(mktemp)" || exit 1
+export ZSV_FUZZ_PROGRESS
+trap 'rm -f "$ZSV_FUZZ_PROGRESS"' EXIT
+
+bundle exec ruby -Ilib spec/fuzz/cli.rb "$@"
+status=$?
+# 128 + signal, Ctrl-C aside: the extension took the process down
+if [ "$status" -gt 128 ] && [ "$status" -ne 130 ]; then
+  printf '\nCRASHED (exit %s). Reproduce: bin/fuzz --seed %s --iterations 1   (skill debug-gc)\n' \
+    "$status" "$(cat "$ZSV_FUZZ_PROGRESS")"
+  status=1
+fi
+exit "$status"

@@ -13,7 +13,8 @@ returns, and the state the C extension keeps while parsing.
 - **Options:** one keyword set shared by every entry point, normalised and validated in
   `lib/zsv/options.rb` and range-checked again in `ext/zsv/options.c`. An unknown key or value
   raises `ArgumentError`.
-- **Rows:** an `Array` of frozen Strings, or with headers a `Hash` keyed by the header names.
+- **Rows:** an `Array` of frozen Strings, or with headers a `Hash` keyed by the header names;
+  `columns:` limits either to the named fields.
 - **Errors:** `ZSV::Error`, `ZSV::MalformedCSVError`, `ZSV::InvalidEncodingError`
   (`lib/zsv/errors.rb`).
 
@@ -24,8 +25,12 @@ The full, current list of methods, options and differences from `CSV` is
 
 - `zsv_ruby_parser_t` (`ext/zsv/parser.h`): one per `ZSV::Parser`. It owns the zsv parser, the
   `FILE *` for a path source, the source object for a String or IO, the buffer of rows zsv has
-  pushed and Ruby has not pulled yet, and the recorded exception state.
+  pushed and Ruby has not pulled yet, and the error to raise after them.
 - `zsv_row_builder_t` (`ext/zsv/row.h`): turns one row's cells into a Ruby row; holds the headers.
+- `zsv_field_cache_t` (`ext/zsv/field_cache.h`): recent short field Strings, reused when a field
+  repeats.
+- `zsv_strict_t` (`ext/zsv/strict.h`): where the check of `liberal_parsing: false` stands in the
+  input. Holds no Ruby object.
 - `zsv_ruby_options_t` (`ext/zsv/options.h`): the options as C values.
 
 Every Ruby object these structs hold is marked and updated on compaction: `ext/CLAUDE.md` § Rules.
