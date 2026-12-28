@@ -3,10 +3,13 @@
 require_relative 'zsv/version'
 # Load the C extension: precompiled gems ship one per Ruby minor
 # (lib/zsv/3.4/zsv.so); source installs build lib/zsv/zsv.so.
+extension = "zsv/#{RUBY_VERSION[/\A\d+\.\d+/]}/zsv"
 begin
-  require_relative "zsv/#{RUBY_VERSION[/\A\d+\.\d+/]}/zsv"
-rescue LoadError
-  require_relative 'zsv/zsv'
+  require extension
+rescue LoadError => e
+  raise unless e.path == extension
+
+  require 'zsv/zsv'
 end
 require_relative 'zsv/errors'
 require_relative 'zsv/options'
