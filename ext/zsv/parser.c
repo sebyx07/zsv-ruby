@@ -317,13 +317,14 @@ static size_t zsv_read_start(zsv_ruby_parser_t *parser, char *buffer, size_t siz
 }
 
 /* Run the strict check on the bytes just read; returns how many zsv may see.
- * After an error that is none, but the malformed line is read on when the
- * check asks for it. */
+ * After an error that is none, but the malformed line is read on as far as the
+ * check asks for. */
 static size_t zsv_strict_filter(zsv_ruby_parser_t *parser, char *buffer, size_t length, size_t size)
 {
     size_t accepted = zsv_strict_check(&parser->strict, buffer, length);
-    while (accepted == 0 && length > 0 && zsv_strict_wants_more(&parser->strict)) {
-        length = zsv_source_read(parser, buffer, size);
+    size_t lookahead;
+    while (accepted == 0 && length > 0 && (lookahead = zsv_strict_lookahead(&parser->strict)) > 0) {
+        length = zsv_source_read(parser, buffer, lookahead < size ? lookahead : size);
         zsv_strict_check(&parser->strict, buffer, length);
     }
     if (length == 0) {
@@ -372,15 +373,19 @@ static size_t zsv_read_handler(void *data, size_t size, size_t count, void *ctx)
     /* zsv offers all the free space after the unfinished row, except in the
      * first read, which is for the byte order mark only */
     size_t unfinished_row = parser->started ? parser->zsv_buffer_size - space : 0;
+    size_t lookahead = zsv_strict_lookahead(&parser->strict);
     if (parser->exception_state || space == 0) {
         return 0;
     }
-    if (parser->input_ended || (parser->strict.error && !zsv_strict_wants_more(&parser->strict))) {
+    if (parser->input_ended || (parser->strict.error && lookahead == 0)) {
         return zsv_end_input(parser, buffer, unfinished_row);
     }
 
     size_t length;
     size_t wanted = zsv_parser_read_size(parser, space);
+    if (lookahead > 0 && lookahead < wanted) {
+        wanted = lookahead;
+    }
     if (parser->started) {
         length = zsv_source_read(parser, buffer, wanted);
     } else {

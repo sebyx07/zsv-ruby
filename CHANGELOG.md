@@ -29,6 +29,8 @@ under **Changed — breaking**, with what to do before upgrading.
   block must not run unless the whole file is valid, read it first
   (`ZSV.read(path, liberal_parsing: false).each { ... }`), or undo the work in
   your `rescue`. `ZSV.read` and `ZSV.parse` still return every row or raise.
+- **`ZSV::Parser.new` never calls a subclass's `#initialize`.** It used to for an
+  IO, but not for a String or a path. Upgrade: override `.new` instead.
 
 ### Changed
 - `liberal_parsing: false` checks the input in C while it is read: one pass
@@ -40,8 +42,7 @@ under **Changed — breaking**, with what to do before upgrading.
 - An IO whose external encoding is UTF-16 or UTF-32 raises `ArgumentError`, as
   documented. It used to be parsed as bytes and returned garbage.
 - `ZSV::Parser.allocate` and `#dup` raise `TypeError`: they made a parser with no
-  input. `ZSV::Parser.new` never calls a subclass's `#initialize`; it used to for an
-  IO, but not for a String or a path. Override `.new` instead.
+  input.
 - Equal short fields may be the same frozen String object.
 
 ### Fixed

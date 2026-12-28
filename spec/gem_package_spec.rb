@@ -30,10 +30,11 @@ RSpec.describe 'gem package' do
     tasks, status = Open3.capture2(RbConfig.ruby, '-S', 'rake', '--prereqs', chdir: root)
     expect(status).to be_success
     prerequisites = tasks.split(/^rake /).to_h { |task| [task.lines.first&.chomp, task.lines.drop(1).map(&:strip)] }
-    builders = prerequisites.slice('build', *prerequisites.keys.grep(/\Agem:native:/))
+    native = prerequisites.select { |task, _| task.to_s.start_with?('gem:native:') }
 
-    expect(builders.size).to be > 1
-    expect(builders.values).to all(include('package:modes'))
+    expect(prerequisites.fetch('build')).to include('package:modes')
+    expect(native).not_to be_empty
+    expect(native.values).to all(include('package:modes'))
   end
 
   it 'builds without warnings, with the same file modes whatever the umask of the checkout' do

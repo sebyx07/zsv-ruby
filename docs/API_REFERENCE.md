@@ -281,7 +281,7 @@ rows.each { |row| ... }
 
 - Detected: `Illegal quoting`, `Any value after quoted field isn't allowed`, `Unclosed quoted field` (`ZSV::MalformedCSVError`), and bytes invalid in the encoding (`ZSV::InvalidEncodingError`, `Invalid byte sequence in UTF-8 in line N.`).
 - The line number counts records as `CSV` does: a quoted field spanning several lines counts once.
-- When a line has both a quoting error and invalid bytes, `ZSV::InvalidEncodingError` is raised, as in `CSV`. After the quoting error, `max_row_size` bytes are searched for them.
+- When a line has both a quoting error and invalid bytes, `ZSV::InvalidEncodingError` is raised, as in `CSV`, unless the first invalid byte is `max_row_size` bytes or more after the quoting error.
 - Rows dropped by `skip_lines` and fields left out by `columns` are checked too.
 
 ## Errors

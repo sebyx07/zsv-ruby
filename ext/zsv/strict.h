@@ -49,9 +49,10 @@ void zsv_strict_reset(zsv_strict_t *strict, rb_encoding *encoding, char delimite
  * or those before the first error. */
 size_t zsv_strict_check(zsv_strict_t *strict, const char *data, size_t length);
 
-/* True when the input has to be read on, although zsv may see none of it, to
- * tell which error the malformed line has */
-bool zsv_strict_wants_more(const zsv_strict_t *strict);
+/* How many bytes have to be read on, although zsv may see none of them, to tell
+ * which error the malformed line has. Never read more: the source can be a pipe
+ * that has no more to give. */
+size_t zsv_strict_lookahead(const zsv_strict_t *strict);
 
 /* The end of the input was reached. Returns the error, if there is one. */
 zsv_strict_error_t zsv_strict_finish(zsv_strict_t *strict);

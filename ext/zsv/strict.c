@@ -164,9 +164,9 @@ size_t zsv_strict_check(zsv_strict_t *strict, const char *data, size_t length)
     return accepted;
 }
 
-bool zsv_strict_wants_more(const zsv_strict_t *strict)
+size_t zsv_strict_lookahead(const zsv_strict_t *strict)
 {
-    return strict->line_open;
+    return strict->line_open ? strict->lookahead : 0;
 }
 
 zsv_strict_error_t zsv_strict_finish(zsv_strict_t *strict)

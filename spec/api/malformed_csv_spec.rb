@@ -124,6 +124,20 @@ RSpec.describe 'ZSV malformed CSV handling' do
       end
     end
 
+    it 'asks an open pipe for no more bytes than it needs to raise the error' do
+      ['a"xxx', "a,b\nc\"xxx"].product([1, 4, 32_768]).each do |data, buffer_size|
+        io = StringIO.new(data)
+        io.define_singleton_method(:read) do |size|
+          raise 'waiting for more input' if pos > data.index('"') && size > data.bytesize - pos
+
+          super(size)
+        end
+        _, error = rows_then_error(ZSV.new(io, liberal_parsing: false, max_row_size: 4, buffer_size: buffer_size))
+
+        expect([buffer_size, error.message]).to eq([buffer_size, "Illegal quoting in line #{data.lines.size}."])
+      end
+    end
+
     it 'looks for an invalid byte after a quoting error in max_row_size bytes, whatever buffer_size is' do
       [[98, ZSV::InvalidEncodingError], [100, ZSV::MalformedCSVError]].each do |distance, expected|
         data = %(a"#{'x' * distance}\xFF\n)

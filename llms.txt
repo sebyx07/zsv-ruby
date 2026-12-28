@@ -9,7 +9,7 @@ Install: `gem 'zsv'`, `require 'zsv'`. CRuby only (floor: `required_ruby_version
 1. Rows are `Array<String>`; with `headers:` they are plain `Hash`es (`row['name']`), never `CSV::Row`. Do not call `CSV::Row` / `CSV::Table` methods (`row.fields`, `row.to_h`, `table.by_col`) on them.
 2. An empty unquoted field is `""`, not `nil`. Code ported from `CSV` that tests `field.nil?` must test `field.empty?`. A row shorter than the headers has `nil` for the missing keys.
 3. Field Strings are frozen. `field.strip!`, `field << x`, `field.force_encoding` raise `FrozenError`: use the non-bang form or `+field`.
-4. The default is lenient: malformed quoting never raises (a row over `max_row_size` or `max_columns` does). Pass `liberal_parsing: false` when the input must be valid CSV: it raises `ZSV::MalformedCSVError` on reaching the bad row, like `CSV`, after the rows before it were yielded. To act on nothing unless the whole file is valid, read it first: `ZSV.read(path, liberal_parsing: false)`.
+4. The default is lenient: malformed quoting never raises (a row over `max_row_size` or `max_columns` does). Pass `liberal_parsing: false` when the input must be valid CSV: it raises `ZSV::MalformedCSVError`, or `ZSV::InvalidEncodingError` for bytes invalid in the encoding, on reaching the bad row, like `CSV`, after the rows before it were yielded. To act on nothing unless the whole file is valid, read it first: `ZSV.read(path, liberal_parsing: false)`.
 5. Stream large files with `ZSV.foreach(path) { |row| }`. `ZSV.read` / `ZSV.parse` hold every row in memory.
 6. When you need a few fields of a wide file, pass `columns: %w[id email]` (or indexes): the others never become Strings.
 7. Unsupported options raise `ArgumentError` (`converters`, `header_converters`, `skip_blanks`, `strip`, `nil_value`, `return_headers`, custom `quote_char` or `row_sep`, a multi-character `col_sep`). Do not rescue it: convert values in Ruby (`row['age'].to_i`), or use `CSV` for that file.
@@ -116,7 +116,7 @@ ZSV.foreach('report.csv', skip_lines: 2, headers: true) { |row| }
 # Reject malformed files
 begin
   rows = ZSV.read(path, liberal_parsing: false)   # all rows or an error; foreach yields the rows before the bad one
-rescue ZSV::MalformedCSVError => e
+rescue ZSV::MalformedCSVError, ZSV::InvalidEncodingError => e
   warn "bad CSV at line #{e.line_number}: #{e.message}"
 end
 
