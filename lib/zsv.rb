@@ -14,7 +14,13 @@ rescue LoadError => e
   rescue LoadError => source_error
     raise unless source_error.path == 'zsv/zsv'
 
-    require_relative 'zsv/zsv'
+    begin
+      require_relative extension
+    rescue LoadError => adjacent_error
+      raise unless adjacent_error.path == File.expand_path(extension, __dir__)
+
+      require_relative 'zsv/zsv'
+    end
   end
 end
 require_relative 'zsv/errors'
