@@ -42,7 +42,7 @@ module ZSVFuzz
 
         Sources.each(kase, mode) do |subject, actual|
           expected = actual.headers == Sources::NO_HEADERS ? reference.with(headers: actual.headers) : reference
-          next if actual == expected || over_limit_first?(kase, expected, actual)
+          next if actual == expected
 
           return Mismatch.new(:sources_agree, "#{subject} #{mode}", expected, actual)
         end
@@ -74,13 +74,6 @@ module ZSVFuzz
       nil
     ensure
       parser&.close
-    end
-
-    # A record that is over a limit and malformed reports what is met first: the
-    # malformed part may be further on than the parser is allowed to hold
-    def over_limit_first?(kase, expected, actual)
-      kase.options.keys.intersect?(%i[max_row_size max_columns]) && expected.error && actual.error &&
-        same?(expected, actual, either_type: true)
     end
 
     # Fields are frozen and in the source's encoding

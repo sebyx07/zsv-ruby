@@ -35,6 +35,7 @@ typedef struct {
     zsv_strict_state_t state; /* quoting state at the end of the last chunk */
     zsv_strict_error_t error; /* first error; nothing after it reaches zsv */
     size_t partial_length;    /* bytes of a character that the last chunk cut in two */
+    size_t invalid_length;    /* bytes zsv got of a character that turned out to be invalid */
     char partial[ZSV_STRICT_MAX_CHARACTER];
 } zsv_strict_t;
 

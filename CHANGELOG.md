@@ -57,6 +57,10 @@ under **Changed — breaking**, with what to do before upgrading.
   around here.
 - `headers: ""` takes the header names from the first row, as in `CSV`. The first
   row was returned as data under Integer keys.
+- A signal handled with `trap` while a read of a named pipe was waiting raised
+  `Errno::EINTR` and ended the parse. The handler runs and the read goes on.
+- `col_sep: "\0"` was accepted and split on commas. It raises `ArgumentError`.
+- `#rewind` read the `headers:` Array again after the caller had changed it.
 - `ZSV::Parser.new` raised `ArgumentError` for a String with bytes invalid in its
   encoding. It is parsed like any other String.
 - A UTF-8 byte order mark was kept in the first field when an IO's first read

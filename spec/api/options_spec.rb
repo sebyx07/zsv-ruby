@@ -55,8 +55,8 @@ RSpec.describe 'ZSV options' do
       end
     end
 
-    it 'rejects a quote or a line ending' do
-      ['"', "\n", "\r"].each do |col_sep|
+    it 'rejects a quote, a line ending and NUL, which zsv replaces with a comma' do
+      ['"', "\n", "\r", "\0"].each do |col_sep|
         expect { ZSV.parse(data, col_sep: col_sep) }.to raise_error(ArgumentError, /col_sep cannot be/)
       end
     end

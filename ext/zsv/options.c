@@ -65,8 +65,9 @@ void zsv_options_parse(VALUE opts_hash, zsv_ruby_options_t *opts)
     if (!NIL_P(col_sep)) {
         opts->delimiter = parse_single_char(col_sep, "col_sep");
         /* zsv silently replaces these delimiters with ',' */
-        if (opts->delimiter == '\n' || opts->delimiter == '\r' || opts->delimiter == '"') {
-            rb_raise(rb_eArgError, "col_sep cannot be a newline or a double quote");
+        if (opts->delimiter == '\n' || opts->delimiter == '\r' || opts->delimiter == '"' ||
+            opts->delimiter == '\0') {
+            rb_raise(rb_eArgError, "col_sep cannot be a newline, a double quote or NUL");
         }
     }
 

@@ -90,6 +90,41 @@ RSpec.describe 'ZSV malformed CSV handling' do
       end
     end
 
+    it 'reports a malformed row that is over max_row_size the same way for every buffer_size' do
+      ["a,b\n#{'x' * 5000},\xFF\n", %(a,b\n#{'x' * 5000}"y\n), "a,b\n#{'x' * 50},\xFF#{'x' * 5000}\n"].each do |data|
+        errors = [1, 4096, 32_768].map do |buffer_size|
+          rows, error = rows_then_error(ZSV.new(StringIO.new(data), liberal_parsing: false, max_row_size: 100,
+                                                                    buffer_size: buffer_size))
+          expect(rows).to eq([%w[a b]])
+          [error.class, error.message]
+        end
+
+        expect(errors.uniq.size).to eq(1), errors.inspect
+      end
+    end
+
+    it 'raises for an input that starts with an invalid byte' do
+      ["\x89", "\x89b\n", "\xC3"].each do |data|
+        [1, 32_768].each do |buffer_size|
+          expect { ZSV.new(StringIO.new(data), liberal_parsing: false, buffer_size: buffer_size).read }
+            .to raise_error(ZSV::InvalidEncodingError, 'Invalid byte sequence in UTF-8 in line 1.')
+        end
+      end
+    end
+
+    it 'does not count the bytes of an invalid character cut by a read as part of a row at the limit' do
+      [100, 5000].product(["\xC3", "\xE2\x82", "\xF0\x9F\x98"]).each do |size, cut|
+        data = "a,b\n#{'x' * size}#{cut}yy\n"
+        errors = [1, 2, 3, 7, 32_768].map do |buffer_size|
+          _, error = rows_then_error(ZSV.new(StringIO.new(data), liberal_parsing: false, max_row_size: size,
+                                                                 buffer_size: buffer_size))
+          error.message
+        end
+
+        expect(errors.uniq).to eq(['Invalid byte sequence in UTF-8 in line 2.'])
+      end
+    end
+
     it 'raises from the methods that return all rows' do
       with_csv_file(%(a,b\n1,2\n3,x"y\n)) do |path|
         [-> { ZSV.read(path, liberal_parsing: false) },

@@ -53,8 +53,8 @@ module ZSV
       unless col_sep.bytesize == 1 && col_sep.ascii_only?
         raise ArgumentError, "col_sep must be a single ASCII character (zsv limitation), got #{col_sep.inspect}"
       end
-      if [QUOTE_CHAR, "\n", "\r"].include?(col_sep)
-        raise ArgumentError, "col_sep cannot be a quote or a line ending, got #{col_sep.inspect}"
+      if [QUOTE_CHAR, "\n", "\r", "\0"].include?(col_sep)
+        raise ArgumentError, "col_sep cannot be a quote, a line ending or NUL, got #{col_sep.inspect}"
       end
 
       col_sep
@@ -91,7 +91,7 @@ module ZSV
       case headers
       when nil, false then nil
       when true, :first_row then true
-      when Array then headers
+      when Array then headers.dup # read again by #rewind
       when String then header_line(headers, col_sep)
       else raise ArgumentError, "headers must be true, false, an Array or a String, got #{headers.inspect}"
       end

@@ -170,7 +170,7 @@ Every method above takes the same keyword options.
 | Option | Values | Default | Meaning |
 |---|---|---|---|
 | `headers` | `false`/`nil`, `true`/`:first_row`, Array, String | `false` | `true`: the first row holds the header names and rows are Hashes. Array: these are the names, the first row is data. String: the names as one CSV line (split on `col_sep`). |
-| `col_sep` | String of one ASCII character, not `"`, `\n` or `\r` | `","` | Field separator. |
+| `col_sep` | String of one ASCII character, not `"`, `\n`, `\r` or `\0` | `","` | Field separator. |
 | `quote_char` | `"\""` | `"\""` | Accepted only for call-site compatibility; zsv supports no other quote character. |
 | `row_sep` | `:auto`, `"\n"`, `"\r\n"`, `"\r"` | `:auto` | Accepted only for call-site compatibility; `\n`, `\r\n` and `\r` are always all recognised, whichever value is given. |
 | `columns` | Array of header names and column indexes | all | Return only these fields, in this order. ZSV only. See [columns](#columns). |

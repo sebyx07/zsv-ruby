@@ -25,6 +25,7 @@ static size_t zsv_strict_complete_character(zsv_strict_t *strict, const char *da
             strict->partial_length = 0;
         } else if (MBCLEN_INVALID_P(result) || strict->partial_length == sizeof(strict->partial)) {
             strict->error = ZSV_STRICT_INVALID_ENCODING;
+            strict->invalid_length = strict->partial_length - 1;
             return used - 1;
         }
     }
@@ -43,7 +44,7 @@ static size_t zsv_strict_check_encoding(zsv_strict_t *strict, const char *data, 
     long scanned = rb_str_coderange_scan_restartable(data + start, data + length, strict->encoding,
                                                      &coderange);
     size_t end = start + (size_t)scanned;
-    if (coderange == ENC_CODERANGE_BROKEN || length - end > sizeof(strict->partial)) {
+    if (coderange == ENC_CODERANGE_BROKEN || length - end >= sizeof(strict->partial)) {
         strict->error = ZSV_STRICT_INVALID_ENCODING;
         return end;
     }
@@ -124,6 +125,7 @@ static void zsv_strict_finish_line(zsv_strict_t *strict, const char *data, size_
 
     strict->error = ZSV_STRICT_OK;
     size_t valid = zsv_strict_check_encoding(strict, data, length);
+    strict->invalid_length = 0; /* zsv got nothing after the quoting error */
     if (zsv_strict_has_line_ending(data, valid)) {
         strict->error = quoting_error;
         strict->line_open = false;

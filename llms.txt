@@ -56,7 +56,7 @@ All methods take the same keyword options. Anything else raises `ArgumentError`.
 | Option | Default | Accepts |
 |---|---|---|
 | `headers` | `false` | `true` (or `:first_row`): the first row names the fields. An `Array`, or a String holding one CSV line: your own names, and the first row is data |
-| `col_sep` | `","` | one ASCII character, not `"` or a line ending |
+| `col_sep` | `","` | one ASCII character, not `"`, a line ending or NUL |
 | `columns` | all | ZSV only. Non-empty Array without duplicates: header names (need `headers:`) and/or 0-based Integer indexes. Rows hold only these fields, in this order; a field the row lacks is `nil`; a blank line is still `[]`. An index is keyed by its header. Unknown column: `ArgumentError` with your own headers, `ZSV::Error` when the header row is in the data |
 | `skip_lines` | `0` | non-negative Integer: number of leading rows to drop (before the header row). Not a pattern |
 | `liberal_parsing` | lenient | `false`: validate like `CSV` while reading, and raise `ZSV::MalformedCSVError` / `ZSV::InvalidEncodingError` on reaching the bad row. `true` or unset: never raise on malformed quoting |

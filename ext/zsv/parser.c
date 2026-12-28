@@ -104,9 +104,12 @@ static void zsv_parser_fail(zsv_ruby_parser_t *parser, VALUE klass, VALUE messag
     parser->pending_error = rb_funcall(klass, id_new, 2, message, SIZET2NUM(record));
 }
 
-static void zsv_parser_fail_malformed(zsv_ruby_parser_t *parser, VALUE message)
+static void zsv_parser_fail_row_too_long(zsv_ruby_parser_t *parser, size_t record)
 {
-    zsv_parser_fail(parser, eMalformedCSVError, message, parser->record_count);
+    zsv_parser_fail(
+        parser, eMalformedCSVError,
+        rb_sprintf("Row longer than max_row_size (%u bytes)", parser->options.max_row_size),
+        record);
 }
 
 /* The first row holds the headers: rows are Hashes from here on */
@@ -136,13 +139,14 @@ static VALUE zsv_row_handler_body(VALUE arg)
     parser->record_count++;
 
     if (parser->row_truncated || zsv_parser_row_length(parser) > parser->options.max_row_size) {
-        zsv_parser_fail_malformed(parser, rb_sprintf("Row longer than max_row_size (%u bytes)",
-                                                     parser->options.max_row_size));
+        zsv_parser_fail_row_too_long(parser, parser->record_count);
         return Qnil;
     }
     if (parser->column_overflow) {
-        zsv_parser_fail_malformed(parser, rb_sprintf("Row with more than max_columns (%u) fields",
-                                                     parser->options.max_columns));
+        zsv_parser_fail(
+            parser, eMalformedCSVError,
+            rb_sprintf("Row with more than max_columns (%u) fields", parser->options.max_columns),
+            parser->record_count);
         return Qnil;
     }
 
@@ -194,14 +198,33 @@ static int zsv_errprintf(void *ctx, const char *format, ...)
 
 /* ---- sources ---------------------------------------------------------------- */
 
+static VALUE zsv_run_interrupts(VALUE unused)
+{
+    (void)unused;
+    rb_thread_check_ints();
+    return Qnil;
+}
+
 static size_t zsv_file_read(zsv_ruby_parser_t *parser, char *buffer, size_t size)
 {
-    errno = 0;
-    size_t length = fread(buffer, 1, size, parser->file);
-    if (ferror(parser->file) && !parser->file_error) {
-        parser->file_error = errno ? errno : EIO;
+    size_t length = 0;
+    for (;;) {
+        errno = 0;
+        length += fread(buffer + length, 1, size - length, parser->file);
+        if (!ferror(parser->file)) {
+            return length;
+        }
+        if (errno != EINTR) {
+            parser->file_error = errno ? errno : EIO;
+            return length;
+        }
+        /* A signal while a pipe was empty: run its handler, then read on */
+        clearerr(parser->file);
+        rb_protect(zsv_run_interrupts, Qnil, &parser->exception_state);
+        if (parser->exception_state) {
+            return length;
+        }
     }
-    return length;
 }
 
 static size_t zsv_string_read(zsv_ruby_parser_t *parser, char *buffer, size_t size)
@@ -346,7 +369,9 @@ static size_t zsv_read_handler(void *data, size_t size, size_t count, void *ctx)
     zsv_ruby_parser_t *parser = (zsv_ruby_parser_t *)ctx;
     char *buffer = data;
     size_t space = size * count;
-    size_t unfinished_row = parser->zsv_buffer_size - space;
+    /* zsv offers all the free space after the unfinished row, except in the
+     * first read, which is for the byte order mark only */
+    size_t unfinished_row = parser->started ? parser->zsv_buffer_size - space : 0;
     if (parser->exception_state || space == 0) {
         return 0;
     }
@@ -379,9 +404,10 @@ static size_t zsv_read_handler(void *data, size_t size, size_t count, void *ctx)
 /* ---- setup ------------------------------------------------------------------ */
 
 /* Bytes zsv's buffer has room for after a row: the line ending, which can be
- * the one of zsv_end_input(), and the quote zsv_finish() closes an unclosed
- * field with. zsv cuts a row short when the row alone fills the buffer. */
-#define ROW_END_ROOM 2
+ * the one of zsv_end_input(), the quote zsv_finish() closes an unclosed field
+ * with, and a character the strict check does not know to be invalid yet. zsv
+ * cuts a row short when the row alone fills the buffer. */
+#define ROW_END_ROOM (2 + ZSV_STRICT_MAX_CHARACTER)
 
 /* zsv's buffer holds a row of max_row_size bytes, and one read. A String source
  * never needs more than its own length. */
@@ -490,11 +516,13 @@ void zsv_parser_init_path(zsv_ruby_parser_t *parser, VALUE path, VALUE opts_hash
     FilePathValue(path);
     zsv_parser_setup(parser, opts_hash);
 
-    parser->file = fopen(RSTRING_PTR(path), "rb");
-    RB_GC_GUARD(path);
-    if (!parser->file) {
-        rb_sys_fail_str(path);
+    while (!(parser->file = fopen(RSTRING_PTR(path), "rb"))) {
+        if (errno != EINTR) { /* a signal while a named pipe had no writer */
+            rb_sys_fail_str(path);
+        }
+        rb_thread_check_ints();
     }
+    RB_GC_GUARD(path);
     parser->source_kind = ZSV_SOURCE_FILE;
     zsv_parser_create_zsv(parser);
 }
@@ -585,9 +613,17 @@ static const char *zsv_strict_message(zsv_strict_error_t error)
 }
 
 /* The strict check cut the input inside a record: zsv has completed all those
- * before it, and the unfinished one is the malformed one */
+ * before it, and the unfinished one is the malformed one. When that is already
+ * over the limit, the limit is the error: with a smaller buffer_size the rest
+ * of the row is never read. */
 static void zsv_parser_fail_strict(zsv_ruby_parser_t *parser, zsv_strict_error_t error)
 {
+    size_t length = parser->last_row_length - parser->strict.invalid_length;
+    if (length > parser->options.max_row_size) {
+        zsv_parser_fail_row_too_long(parser, parser->record_count + 1);
+        return;
+    }
+
     bool encoding = error == ZSV_STRICT_INVALID_ENCODING;
     VALUE message = rb_str_new_cstr(zsv_strict_message(error));
     if (encoding) {

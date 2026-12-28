@@ -1,8 +1,10 @@
 # frozen_string_literal: true
 
 require_relative 'csv_compat_helper'
+require 'open3'
 require 'pathname'
 require 'stringio'
+require 'tmpdir'
 
 RSpec.describe 'ZSV input and enumeration' do
   let(:data) { "a,b\n1,2\n3,4\n" }
@@ -400,6 +402,45 @@ RSpec.describe 'ZSV input and enumeration' do
       expect(parser).not_to be_closed
       expect(parser.read).to eq(rows)
       parser.close
+    end
+
+    it 'keeps the given headers when the caller changes its Array' do
+      headers = %w[x y]
+      parser = ZSV.new(data, headers: headers, columns: %w[y])
+      first = parser.read
+      headers.clear
+      parser.rewind
+
+      expect(parser.read).to eq(first)
+    end
+
+    it 'reads on after a signal interrupts a blocked read of a named pipe' do
+      script = <<~'RUBY'
+        require 'zsv'
+        path = ARGV.fetch(0)
+        File.mkfifo(path)
+        handled = 0
+        trap('USR1') { handled += 1 }
+        reader = Process.pid
+        writer = fork do
+          File.open(path, 'w') do |pipe|
+            pipe << "a,b\n"
+            pipe.flush
+            3.times { sleep 0.05; Process.kill('USR1', reader) }
+            sleep 0.05
+            pipe << "1,2\n"
+          end
+          exit!(0)
+        end
+        rows = ZSV.read(path, liberal_parsing: false)
+        Process.wait(writer)
+        p rows, handled.positive?
+      RUBY
+      Dir.mktmpdir('zsv-signal') do |dir|
+        lib = File.expand_path('../../lib', __dir__)
+        output, status = Open3.capture2e(RbConfig.ruby, "-I#{lib}", '-e', script, File.join(dir, 'pipe'))
+        expect([output, status.success?]).to eq([%([["a", "b"], ["1", "2"]]\ntrue\n), true])
+      end
     end
 
     it 'exposes the headers once the first row is read' do
