@@ -2,7 +2,9 @@ name: Benchmarks
 
 # On a push to main that changes the extension, the library or a benchmark, and on demand: `rake
 # bench`, ZSV against the CSV stdlib. On a pull request that changes them: `bin/bench`, the pull
-# request against its base. Both write to the job summary; numbers live there, never in the docs.
+# request against its base. Both write to the job summary. The README quotes one run and links it.
+# YJIT is on, as in most applications: CSV is Ruby code and gains from it, so without it the
+# comparison would flatter ZSV.
 # Not part of "CI OK": GitHub-hosted runners are noisy, so read ratios within one run, not absolute
 # numbers across runs. A benchmark that crashes still fails its job.
 on:
@@ -19,6 +21,9 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  RUBY_YJIT_ENABLE: '1'
 
 jobs:
   compare:
